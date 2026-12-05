@@ -1,9 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { OpenEncoding } from "../features/editor/model";
 
 export interface Settings {
   version: 1;
   compact: boolean;
   sidebar: boolean;
+  editorFontSize: number;
+  openEncoding: OpenEncoding | null;
 }
 
 export interface Diagnostics {

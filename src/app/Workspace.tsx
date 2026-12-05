@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
-import { Activity, Box, FileCode2, PanelsTopLeft, Settings2, Workflow } from "lucide-react";
+import { useEffect, useState, type CSSProperties } from "react";
+import { Activity, Box, PanelsTopLeft, Settings2, Workflow } from "lucide-react";
 import { desktop, type Diagnostics, type Settings } from "../services/desktop";
 import { ru } from "../locales/ru";
+import { EditorWorkspace } from "../features/editor/EditorWorkspace";
+import { openEncodings } from "../features/editor/model";
 
 const sections = [
   { id: "workspace", name: ru.workspace, icon: PanelsTopLeft },
@@ -9,6 +11,27 @@ const sections = [
   { id: "diagnostics", name: ru.diagnostics, icon: Activity },
 ] as const;
 type Section = (typeof sections)[number]["id"];
+
+const clockFormat = new Intl.DateTimeFormat("ru-RU", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+function LocalClock() {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return <time className="workspace-clock" dateTime={now.toISOString()}>{clockFormat.format(now)}</time>;
+}
 
 export function Workspace() {
   const [section, setSection] = useState<Section>("workspace");
@@ -34,7 +57,7 @@ export function Workspace() {
     loadDiagnostics();
   }, []);
 
-  async function save(key: "compact" | "sidebar", value: boolean) {
+  async function save<K extends Exclude<keyof Settings, "version">>(key: K, value: Settings[K]) {
     if (!settings || saving) return;
     const next = { ...settings, [key]: value };
     setSaving(true);
@@ -64,22 +87,16 @@ export function Workspace() {
           ))}
         </nav>
       </header>
-      <div className="body">
-        {settings?.sidebar !== false && (
+      <div className="body" style={{ "--editor-font-size": `${settings?.editorFontSize ?? 14}px` } as CSSProperties}>
+        {section !== "workspace" && settings?.sidebar !== false && (
           <aside className="sidebar" aria-label={ru.planned}>
             <h2>{ru.planned}</h2>
-            <div><FileCode2 size={16} aria-hidden="true" /> {ru.editor}</div>
             <div><Box size={16} aria-hidden="true" /> {ru.backplot}</div>
           </aside>
         )}
-        <main>
-          <h1>{sections.find(({ id }) => id === section)?.name}</h1>
-          {section === "workspace" && (
-            <div className="grid gap-4 md:grid-cols-2">
-              <article className="panel"><FileCode2 aria-hidden="true" /><h2>{ru.editor}</h2><p>{ru.editorPlan}</p><small>{ru.planned}</small></article>
-              <article className="panel"><Box aria-hidden="true" /><h2>{ru.backplot}</h2><p>{ru.plotPlan}</p><small>{ru.planned}</small></article>
-            </div>
-          )}
+        <main className={section === "workspace" ? "editor-main" : undefined}>
+          <h1 className={section === "workspace" ? "sr-only" : undefined}>{sections.find(({ id }) => id === section)?.name}</h1>
+          <EditorWorkspace visible={section === "workspace"} showOutline={settings?.sidebar ?? true} openEncoding={settings?.openEncoding ?? null} />
           {section === "settings" && (
             <section className="panel">
               <p>{ru.theme} · Graphite</p>
@@ -87,6 +104,13 @@ export function Workspace() {
                 <fieldset className="options" aria-label={ru.settings} disabled={saving}>
                   <label><input type="checkbox" checked={settings.compact} onChange={(event) => void save("compact", event.target.checked)} /> {ru.compact}</label>
                   <label><input type="checkbox" checked={settings.sidebar} onChange={(event) => void save("sidebar", event.target.checked)} /> {ru.sidebar}</label>
+                  <label>{ru.fontSize} <select value={settings.editorFontSize} onChange={(event) => void save("editorFontSize", Number(event.target.value))}>
+                    {[12, 13, 14, 15, 16, 18, 20, 22].map((size) => <option key={size} value={size}>{size} px</option>)}
+                  </select></label>
+                  <label>{ru.editorUi.openEncoding} <select name="openEncoding" value={settings.openEncoding ?? "auto"} onChange={(event) => void save("openEncoding", openEncodings.find((encoding) => encoding === event.target.value) ?? null)}>
+                    <option value="auto">{ru.editorUi.auto}</option>
+                    {openEncodings.map((encoding) => <option key={encoding} value={encoding}>{ru.editorUi.formats[encoding]}</option>)}
+                  </select></label>
                 </fieldset>
               )}
               {settingsError && <p role="alert">{settings ? ru.saveError : ru.loadError} · {settingsError}</p>}
@@ -108,7 +132,11 @@ export function Workspace() {
           )}
         </main>
       </div>
-      <footer><span>{ru.local}</span><span role="status">{status}</span></footer>
+      <footer>
+        <span>{ru.local}</span>
+        <span role="status">{status}</span>
+        <LocalClock />
+      </footer>
     </div>
   );
 }

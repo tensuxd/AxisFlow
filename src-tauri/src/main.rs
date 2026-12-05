@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod documents;
 mod settings;
 
 use settings::{Settings, SettingsStore};
@@ -39,6 +40,8 @@ fn diagnostics(store: State<'_, SettingsStore>) -> Diagnostics {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(documents::Documents::default())
         .setup(|app| {
             let store = SettingsStore::new(app.path().app_local_data_dir()?);
             store.log(concat!("INFO startup ", env!("CARGO_PKG_VERSION")));
@@ -48,7 +51,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_settings,
-            diagnostics
+            diagnostics,
+            documents::open_document,
+            documents::save_document,
+            documents::close_document,
+            documents::load_session,
+            documents::save_session
         ])
         .run(tauri::generate_context!())
         .expect("AxisFlow startup failed");

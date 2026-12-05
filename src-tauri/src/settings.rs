@@ -1,3 +1,4 @@
+use crate::documents::Encoding;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -13,6 +14,14 @@ pub struct Settings {
     version: u8,
     pub compact: bool,
     pub sidebar: bool,
+    #[serde(default = "default_editor_font_size")]
+    pub editor_font_size: u8,
+    #[serde(default)]
+    pub open_encoding: Option<Encoding>,
+}
+
+fn default_editor_font_size() -> u8 {
+    14
 }
 
 impl Default for Settings {
@@ -21,6 +30,8 @@ impl Default for Settings {
             version: 1,
             compact: false,
             sidebar: true,
+            editor_font_size: default_editor_font_size(),
+            open_encoding: None,
         }
     }
 }
@@ -110,6 +121,12 @@ impl Settings {
                 "Unsupported settings version",
             ));
         }
+        if ![12, 13, 14, 15, 16, 18, 20, 22].contains(&self.editor_font_size) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid editor font size",
+            ));
+        }
         Ok(())
     }
 }
@@ -117,6 +134,16 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_settings_get_default_editor_font_size() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"version":1,"compact":true,"sidebar":false}"#).unwrap();
+        assert_eq!(settings.editor_font_size, 14);
+        assert_eq!(settings.open_encoding, None);
+        assert!(settings.compact);
+        settings.validate().unwrap();
+    }
 
     #[test]
     fn defaults_then_replaces_existing_settings() {
@@ -127,6 +154,7 @@ mod tests {
         let settings = Settings {
             compact: true,
             sidebar: false,
+            open_encoding: Some(Encoding::Windows1251),
             ..Settings::default()
         };
         store.save(&settings).unwrap();

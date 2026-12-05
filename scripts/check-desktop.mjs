@@ -1,91 +1,224 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdtemp, realpath, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 
-const executable = process.argv[2] ?? "target/debug/axisflow.exe";
+const editorSmoke = process.argv.includes("--editor");
+const executable = process.argv.slice(2).find((arg) => arg !== "--editor") ?? "target/debug/axisflow.exe";
 await access(executable);
+const powershell = promisify(execFile);
 
-const listener = createServer().listen(0, "127.0.0.1");
-await once(listener, "listening");
-const { port } = listener.address();
-await new Promise((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
+async function withDesktop(check) {
+  const listener = createServer().listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const { port } = listener.address();
+  await new Promise((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
 
-const temporaryRoot = await realpath(tmpdir());
-const profile = await mkdtemp(join(temporaryRoot, "axisflow-webview-"));
-const app = spawn(executable, {
-  stdio: "inherit",
-  windowsHide: true,
-  env: {
-    ...process.env,
-    WEBVIEW2_USER_DATA_FOLDER: profile,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port,
-  },
-});
-const exited = once(app, "exit");
-let socket;
+  const profile = await mkdtemp(join(temporaryRoot, "axisflow-webview-"));
+  const app = spawn(executable, {
+    stdio: "inherit",
+    windowsHide: true,
+    env: {
+      ...process.env,
+      WEBVIEW2_USER_DATA_FOLDER: profile,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port,
+    },
+  });
+  const exited = once(app, "exit");
+  let socket;
 
-async function eventually(operation) {
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    const result = await operation();
-    if (result) return result;
-    if (app.exitCode !== null) break;
-    await delay(150);
+  async function eventually(operation) {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const result = await operation();
+      if (result) return result;
+      if (app.exitCode !== null) break;
+      await delay(150);
+    }
+    throw new Error("AxisFlow desktop smoke check timed out or the application exited");
   }
-  throw new Error("AxisFlow desktop smoke check timed out or the application exited");
+
+  try {
+    const target = await eventually(async () => {
+      const response = await fetch("http://127.0.0.1:" + port + "/json/list").catch(() => null);
+      return response?.ok && (await response.json()).find(({ type }) => type === "page");
+    });
+
+    socket = new WebSocket(target.webSocketDebuggerUrl);
+    await once(socket, "open");
+
+    let id = 0;
+    async function command(method, params) {
+      const requestId = ++id;
+      const result = new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("WebView request timed out: " + method)), 3000);
+        socket.addEventListener("message", function onMessage(event) {
+          const reply = JSON.parse(event.data);
+          if (reply.id !== requestId) return;
+          clearTimeout(timeout);
+          socket.removeEventListener("message", onMessage);
+          if (reply.error || reply.result.exceptionDetails) {
+            reject(new Error(JSON.stringify(reply.error ?? reply.result.exceptionDetails)));
+          } else {
+            resolve(reply.result);
+          }
+        });
+      });
+      socket.send(JSON.stringify({ id: requestId, method, params }));
+      return result;
+    }
+
+    async function evaluate(expression) {
+      return (await command("Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    }
+
+    await eventually(() => evaluate("Boolean(document.querySelector('main h1'))"));
+    assert.equal(await evaluate("document.title"), "AxisFlow");
+    await check({ evaluate, command, eventually, app, profile, exited });
+  } finally {
+    socket?.close();
+    if (app.exitCode === null) app.kill();
+    await exited;
+    await removeTemporary(profile, "axisflow-webview-");
+  }
 }
 
-try {
-  const target = await eventually(async () => {
-    const response = await fetch("http://127.0.0.1:" + port + "/json/list").catch(() => null);
-    return response?.ok && (await response.json()).find(({ type }) => type === "page");
-  });
-
-  socket = new WebSocket(target.webSocketDebuggerUrl);
-  await once(socket, "open");
-
-  let id = 0;
-  async function evaluate(expression) {
-    const requestId = ++id;
-    const result = new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("WebView request timed out")), 3000);
-      socket.addEventListener("message", function onMessage(event) {
-        const reply = JSON.parse(event.data);
-        if (reply.id !== requestId) return;
-        clearTimeout(timeout);
-        socket.removeEventListener("message", onMessage);
-        if (reply.error || reply.result.exceptionDetails) {
-          reject(new Error(JSON.stringify(reply.error ?? reply.result.exceptionDetails)));
-        } else {
-          resolve(reply.result.result.value);
-        }
-      });
-    });
-    socket.send(JSON.stringify({ id: requestId, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
-    return result;
+async function removeTemporary(path, prefix) {
+  const resolved = await realpath(path);
+  if (dirname(resolved) === temporaryRoot && basename(resolved).startsWith(prefix)) {
+    await rm(resolved, { recursive: true, maxRetries: 10, retryDelay: 150 });
   }
+}
 
-  await eventually(() => evaluate("Boolean(document.querySelector('main h1'))"));
-  assert.equal(await evaluate("document.title"), "AxisFlow");
+async function diagnostics({ evaluate, eventually }) {
+  const clock = "document.querySelector('footer > time:last-child')";
+  const firstTick = await eventually(() => evaluate(`${clock}?.textContent`));
+  assert.match(firstTick, /\d{2}\.\d{2}\.\d{4}.*\d{2}:\d{2}:\d{2}/);
+  await eventually(() => evaluate(`${clock}?.textContent !== ${JSON.stringify(firstTick)}`));
   await evaluate("document.querySelectorAll('nav button')[1].click()");
   await eventually(() => evaluate("document.querySelectorAll('input[type=checkbox]').length === 2"));
+  assert.ok(await evaluate("Boolean(document.querySelector('fieldset select[name=openEncoding]')) && !document.querySelector('.editor-actions select[name=openEncoding]')"));
   await evaluate("document.querySelectorAll('nav button')[2].click()");
-  const diagnostics = await eventually(() => evaluate(
+  return eventually(() => evaluate(
     "Array.from(document.querySelectorAll('dd'), node => node.textContent).join('|')",
   ));
-  assert.match(diagnostics, /^\d+\.\d+\.\d+\|windows \/ x86_64\|.*axisflow\.log$/);
+}
+
+const temporaryRoot = await realpath(tmpdir());
+if (!editorSmoke) {
+  await withDesktop(async (desktop) => {
+    assert.match(await diagnostics(desktop), /^\d+\.\d+\.\d+\|windows \/ x86_64\|.*axisflow\.log$/);
+  });
   console.log("Windows WebView rendered the workspace, loaded settings and returned native diagnostics.");
-} finally {
-  socket?.close();
-  if (app.exitCode === null) app.kill();
-  await exited;
-  const resolvedProfile = await realpath(profile);
-  if (dirname(resolvedProfile) === temporaryRoot && basename(resolvedProfile).startsWith("axisflow-webview-")) {
-    await rm(resolvedProfile, { recursive: true, maxRetries: 10, retryDelay: 150 });
+} else {
+  const fixtureFolder = await mkdtemp(join(temporaryRoot, "axisflow-fixture-"));
+  const fixture = join(fixtureFolder, basename(fixtureFolder) + ".nc");
+  const copyPath = join(fixtureFolder, "copy.nc");
+  const original = "\ufeffO1000 (Smoke)\r\nN10 G0 X0\r\nT2 M6\r\n";
+  await writeFile(fixture, original);
+  let draftTitle;
+
+  try {
+    await withDesktop(async (desktop) => {
+      const { evaluate, command, eventually, app, exited } = desktop;
+      const info = await diagnostics(desktop);
+      assert.match(info, /[\\/]com\.axisflow\.editor-smoke[\\/]axisflow\.log$/, "Use the dedicated editor-smoke configuration");
+      await evaluate("document.querySelectorAll('nav button')[0].click()");
+      await eventually(() => evaluate("!document.querySelector('.editor-actions button').disabled"));
+      while (await evaluate("document.querySelectorAll('.document-tab').length")) {
+        const count = await evaluate("document.querySelectorAll('.document-tab').length");
+        await evaluate("document.querySelector('.document-tab button:last-child').click()");
+        await evaluate("document.querySelector('.editor-prompt button')?.click()");
+        await eventually(() => evaluate(`document.querySelectorAll('.document-tab').length < ${count}`));
+        await eventually(() => evaluate("!document.querySelector('.editor-actions button').disabled"));
+      }
+      const clickAction = (index) => evaluate(`document.querySelectorAll('.editor-actions button')[${index}].click()`);
+      async function selectFile(path) {
+        try {
+          await powershell("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/select-smoke-file.ps1", "-ApplicationId", String(app.pid), "-Path", path], { windowsHide: true });
+        } catch (error) {
+          const problem = await evaluate("document.querySelector('.editor-error')?.textContent ?? document.querySelector('.editor-status').textContent");
+          throw new Error("Selecting the fixture failed: " + problem, { cause: error });
+        }
+      }
+      await clickAction(1);
+      await selectFile(fixture);
+      await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('N10 G0 X0')"));
+      await eventually(() => evaluate("document.querySelector('.outline')?.textContent.includes('O1000')"));
+      const outlineWidth = await evaluate("document.querySelector('.outline').getBoundingClientRect().width");
+      await evaluate("document.querySelector('.outline-toggle').click()");
+      assert.ok(await eventually(() => evaluate(`document.querySelector('.outline-toggle').getAttribute('aria-expanded') === 'false' && document.querySelector('#program-outline-content').hidden && document.querySelector('.outline').getBoundingClientRect().width < ${outlineWidth}`)));
+      await evaluate("document.querySelector('.outline-toggle').click()");
+      await eventually(() => evaluate("document.querySelector('.outline-toggle').getAttribute('aria-expanded') === 'true' && document.querySelector('.outline-item')?.textContent.includes('O1000')"));
+      await clickAction(5);
+      await eventually(() => evaluate("document.querySelector('.cm-goto-line input[name=line]')?.getBoundingClientRect().height >= 30"));
+      assert.ok(await evaluate("Array.from(document.querySelectorAll('.cm-goto-line button')).every((button) => button.getBoundingClientRect().height >= 30)"));
+      await command("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await eventually(() => evaluate("!document.querySelector('.cm-goto-line')"));
+      await clickAction(4);
+      await eventually(() => evaluate("document.querySelector('.cm-search input[name=search]')?.getBoundingClientRect().height >= 30"));
+      assert.ok(await evaluate("Array.from(document.querySelectorAll('.cm-search button')).every((button) => button.getBoundingClientRect().height >= 30)"));
+      assert.equal(await evaluate("Array.from(document.querySelectorAll('.cm-search input[type=checkbox]')).filter((input) => input.getBoundingClientRect().width >= 17 && input.getBoundingClientRect().height >= 17).length"), 3);
+      await evaluate("document.querySelector('.cm-search button[name=close]').click()");
+      await evaluate("document.querySelector('.cm-content').focus()");
+      await command("Input.insertText", { text: "(Edit) " });
+      await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('(Edit)')"));
+      await clickAction(2);
+      await eventually(async () => (await readFile(fixture, "utf8")) === "\ufeff(Edit) " + original.slice(1));
+      await eventually(() => evaluate("!document.querySelector('.editor-actions button').disabled"));
+      await clickAction(0);
+      await eventually(() => evaluate("document.querySelectorAll('.document-tab').length === 2"));
+      await command("Input.insertText", { text: "O2000" });
+      await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('O2000')"));
+      await evaluate("document.querySelector('.document-tab[data-active=true] button:last-child').click()");
+      await evaluate("document.querySelector('.editor-prompt button').click()");
+      await eventually(() => evaluate("document.querySelectorAll('.document-tab').length === 1 && document.querySelector('.cm-content')?.textContent.includes('(Edit)')"));
+      const undo = { key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90 };
+      await command("Input.dispatchKeyEvent", { type: "rawKeyDown", ...undo });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", ...undo });
+      await eventually(() => evaluate("!document.querySelector('.cm-content')?.textContent.includes('(Edit)')"));
+      await clickAction(3);
+      await evaluate("document.querySelector('.editor-prompt button').click()");
+      await selectFile(copyPath);
+      try {
+        await eventually(async () => (await readFile(copyPath, "utf8").catch(() => "")) === original);
+      } catch (error) {
+        const listing = await readdir(fixtureFolder);
+        const status = await evaluate("document.querySelector('.editor-error')?.textContent ?? document.querySelector('.editor-status').textContent");
+        throw new Error("Save As did not produce the expected temporary file: " + listing.join(", ") + " / " + status, { cause: error });
+      }
+      await eventually(() => evaluate("document.querySelector('.document-tab[data-active=true]').textContent.includes('copy.nc')"));
+      const external = original + "M30\r\n";
+      await writeFile(copyPath, external);
+      await evaluate("document.querySelector('.cm-content').focus()");
+      await command("Input.insertText", { text: "(Draft) " });
+      await clickAction(2);
+      await eventually(() => evaluate("Boolean(document.querySelector('.editor-error[role=alert]'))"));
+      assert.equal(await readFile(copyPath, "utf8"), external);
+      draftTitle = basename(copyPath);
+
+      await powershell("powershell.exe", ["-NoProfile", "-Command", `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`], { windowsHide: true });
+      const [code] = await Promise.race([exited, delay(5000).then(() => Promise.reject(new Error("Closing the editor timed out")))]);
+      assert.equal(code, 0);
+    });
+
+    await withDesktop(async ({ evaluate, eventually }) => {
+      await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('(Draft)')"));
+      assert.ok((await evaluate("document.querySelector('.document-tab[data-active=true]').textContent")).includes(draftTitle));
+      await evaluate("document.querySelector('.document-tab[data-active=true] button:last-child').click()");
+      await eventually(() => evaluate("Boolean(document.querySelector('.editor-prompt'))"));
+      await evaluate("document.querySelector('.editor-prompt button').click()");
+      await eventually(() => evaluate("!document.querySelector('.cm-content')"));
+      await delay(600);
+    });
+    console.log("Native NC open/save/save-as, CodeMirror tabs/history/search, outline, external-change protection and draft recovery passed.");
+  } finally {
+    await removeTemporary(fixtureFolder, "axisflow-fixture-");
   }
 }

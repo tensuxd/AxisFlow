@@ -1,0 +1,6 @@
+{
+  "identifier": "editor-window",
+  "description": "Flush editor drafts before the main window closes.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-destroy"]
+}

@@ -1,0 +1,360 @@
+import { basicSetup } from "codemirror";
+import { EditorState, type Text } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { gotoLine, openSearchPanel } from "@codemirror/search";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ChevronLeft, ChevronRight, FilePlus, FolderOpen, ListTree, Save, Search, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ru } from "../../locales/ru";
+import { gcode, gcodeColors, programOutline } from "./gcode";
+import { files, type DocumentData, type Draft, type Encoding, type Endings, type Format, type OpenEncoding } from "./model";
+
+const copy = ru.editorUi;
+const encodings: Encoding[] = ["utf8", "utf8Bom", "windows1251", "windows1252"];
+const endings: Endings[] = ["lf", "crLf", "cr"];
+const defaultFormat: Format = { encoding: "utf8", endings: "crLf" };
+const tabLimit = 20;
+
+interface Tab {
+  id: string;
+  title: string;
+  format: Format;
+  state: EditorState;
+  baseline?: Text;
+}
+
+const dirty = (tab: Tab) => !tab.baseline || !tab.baseline.eq(tab.state.doc);
+
+function snapshot(tab: Tab): Draft {
+  return {
+    id: tab.id, title: tab.title, format: tab.format, text: tab.state.doc.toString(),
+    dirty: dirty(tab), cursor: tab.state.selection.main.head,
+  };
+}
+
+function makeTab(file: DocumentData, changed: boolean, cursor = 0): Tab {
+  const state = EditorState.create({
+    doc: file.text,
+    selection: { anchor: Math.max(0, Math.min(file.text.length, cursor)) },
+    extensions: [
+      basicSetup, gcode, gcodeColors,
+      EditorState.phrases.of(copy.codeMirrorPhrases),
+      EditorView.theme({}, { dark: true }),
+      EditorView.contentAttributes.of({ "aria-label": copy.code }),
+    ],
+  });
+  return { id: file.id, title: file.title, format: file.format, state, baseline: changed ? undefined : state.doc };
+}
+
+export function EditorWorkspace({ visible, showOutline, openEncoding }: { visible: boolean; showOutline: boolean; openEncoding: OpenEncoding | null }) {
+  const tabs = useRef(new Map<string, Tab>());
+  const active = useRef<string | null>(null);
+  const view = useRef<EditorView | null>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const busyRef = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const unsynced = useRef(false);
+  const writableSession = useRef(false);
+  const writing = useRef<Promise<void>>(Promise.resolve());
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [revision, redraw] = useState(0);
+  const [ready, setReady] = useState(false);
+  const [restored, setRestored] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [outlineCollapsed, setOutlineCollapsed] = useState(false);
+  const [saveOptions, setSaveOptions] = useState<Format>();
+  const [closeId, setCloseId] = useState<string>();
+  const [error, setError] = useState("");
+  const [sessionError, setSessionError] = useState("");
+  const [closeBlocked, setCloseBlocked] = useState(false);
+  const [status, setStatus] = useState("");
+  const [outline, setOutline] = useState<ReturnType<typeof programOutline>>({ items: [], truncated: false });
+  const current = activeId ? tabs.current.get(activeId) : undefined;
+
+  function report(error: unknown) {
+    const code = String(error);
+    setError(Object.hasOwn(copy.errors, code) ? copy.errors[code as keyof typeof copy.errors] : code);
+  }
+
+  function flushSession() {
+    clearTimeout(timer.current);
+    writing.current = writing.current.catch(() => undefined).then(async () => {
+      if (!unsynced.current) return;
+      if (!writableSession.current) throw new Error(copy.sessionReadError);
+      unsynced.current = false;
+      const session = { activeId: active.current, drafts: Array.from(tabs.current.values(), snapshot) };
+      try {
+        await files.persist(session);
+        setSessionError("");
+      } catch (error) {
+        unsynced.current = true;
+        setSessionError(copy.sessionWriteError);
+        throw error;
+      }
+    });
+    return writing.current;
+  }
+
+  function markChanged() {
+    unsynced.current = true;
+    redraw((value) => value + 1);
+    clearTimeout(timer.current);
+    if (!restored) return;
+    timer.current = setTimeout(() => void flushSession().catch(() => undefined), 350);
+  }
+
+  function activate(id: string | null) {
+    active.current = id;
+    setActiveId(id);
+    markChanged();
+  }
+
+  useEffect(() => {
+    void files.restore().then((session) => {
+      if (session) {
+        for (const draft of session.drafts) tabs.current.set(draft.id, makeTab(draft, draft.dirty, draft.cursor));
+        const id = session.activeId && tabs.current.has(session.activeId)
+          ? session.activeId : tabs.current.keys().next().value ?? null;
+        active.current = id;
+        setActiveId(id);
+      }
+      writableSession.current = true;
+      setRestored(true);
+    }, () => setSessionError(copy.sessionReadError)).finally(() => setReady(true));
+    return () => clearTimeout(timer.current);
+  }, []);
+
+  useEffect(() => {
+    const subscription = getCurrentWindow().onCloseRequested(async (event) => {
+      if (busyRef.current) {
+        event.preventDefault();
+        return;
+      }
+      try {
+        await flushSession();
+      } catch {
+        event.preventDefault();
+        setCloseBlocked(true);
+      }
+    });
+    void subscription.catch(() => setSessionError(copy.sessionCloseError));
+    return () => { void subscription.then((unlisten) => unlisten(), () => undefined); };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!activeId || !host.current) return;
+    const tab = tabs.current.get(activeId);
+    if (!tab) return;
+    const editor = new EditorView({
+      state: tab.state,
+      parent: host.current,
+      dispatchTransactions(transactions, editorView) {
+        editorView.update(transactions);
+        tab.state = editorView.state;
+        if (transactions.some((transaction) => transaction.docChanged || transaction.selection)) markChanged();
+      },
+    });
+    view.current = editor;
+    editor.focus();
+    return () => {
+      view.current = null;
+      editor.destroy();
+    };
+  }, [activeId, restored]);
+
+  useEffect(() => {
+    if (visible) view.current?.requestMeasure();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!current || !showOutline || outlineCollapsed) {
+      setOutline({ items: [], truncated: false });
+      return;
+    }
+    const timeout = setTimeout(() => setOutline(programOutline(current.state.doc)), 160);
+    return () => clearTimeout(timeout);
+  }, [current, revision, showOutline, outlineCollapsed]);
+
+  async function run(operation: () => Promise<void>) {
+    if (!ready || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      await operation();
+    } catch (error) {
+      report(error);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  function newTab() {
+    if (!ready || busyRef.current) return;
+    if (tabs.current.size >= tabLimit) { report("tabLimit"); return; }
+    const id = crypto.randomUUID();
+    const used = new Set(Array.from(tabs.current.values(), (tab) => tab.title));
+    let title: string = copy.newName;
+    for (let index = 2; used.has(title); index++) {
+      title = copy.newName.replace(".nc", ` ${index}.nc`);
+    }
+    tabs.current.set(id, makeTab({ id, title, format: defaultFormat, text: "" }, true));
+    activate(id);
+  }
+
+  function openTab() {
+    void run(async () => {
+      if (tabs.current.size >= tabLimit) throw "tabLimit";
+      const file = await files.open(crypto.randomUUID(), openEncoding);
+      if (!file) return;
+      if (!tabs.current.has(file.id)) tabs.current.set(file.id, makeTab(file, false));
+      activate(file.id);
+    });
+  }
+
+  function saveTab(as = false, format?: Format) {
+    if (!current) return;
+    void run(async () => {
+      const draft = snapshot(current);
+      const savedDoc = current.state.doc;
+      const file = await files.save({ ...draft, format: format ?? draft.format }, as);
+      if (!file) return;
+      current.title = file.title;
+      current.format = file.format;
+      current.baseline = savedDoc;
+      setSaveOptions(undefined);
+      setStatus(copy.saved);
+      markChanged();
+    });
+  }
+
+  function closeTab(id: string, confirmed = false) {
+    const tab = tabs.current.get(id);
+    if (!tab || busyRef.current) return;
+    if (!confirmed && dirty(tab)) { setCloseId(id); return; }
+    void run(async () => {
+      await files.close(id);
+      const ids = Array.from(tabs.current.keys());
+      const index = ids.indexOf(id);
+      tabs.current.delete(id);
+      if (active.current === id) activate(ids[index + 1] ?? ids[index - 1] ?? null);
+      else markChanged();
+      setCloseId(undefined);
+    });
+  }
+
+  useEffect(() => {
+    if (!visible) return;
+    function shortcut(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || closeId || saveOptions) return;
+      switch (event.key.toLowerCase()) {
+        case "n": event.preventDefault(); newTab(); break;
+        case "o": event.preventDefault(); openTab(); break;
+        case "s":
+          event.preventDefault();
+          if (event.shiftKey) {
+            if (current) setSaveOptions({ ...current.format, endings: current.format.endings === "mixed" ? "crLf" : current.format.endings });
+          } else saveTab();
+          break;
+        default: break;
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  });
+
+  function jump(line: number) {
+    const editor = view.current;
+    if (!editor || line > editor.state.doc.lines) return;
+    const { from } = editor.state.doc.line(line);
+    editor.dispatch({ selection: { anchor: from }, scrollIntoView: true });
+    editor.focus();
+  }
+
+  const cursorLine = current?.state.doc.lineAt(current.state.selection.main.head);
+  return (
+    <section className="editor-workspace" aria-label={ru.editor} hidden={!visible}>
+      <div className="editor-actions">
+        <button disabled={!ready || busy || Boolean(saveOptions || closeId)} onClick={newTab}><FilePlus size={16} />{copy.new}</button>
+        <button disabled={!ready || busy || Boolean(saveOptions || closeId)} onClick={openTab}><FolderOpen size={16} />{copy.open}</button>
+        <button disabled={!current || busy || Boolean(saveOptions || closeId)} onClick={() => saveTab()}><Save size={16} />{copy.save}</button>
+        <button disabled={!current || busy || Boolean(saveOptions || closeId)} onClick={() => current && setSaveOptions({ ...current.format, endings: current.format.endings === "mixed" ? "crLf" : current.format.endings })}>{copy.saveAs}</button>
+        <button disabled={!current} onClick={() => view.current && openSearchPanel(view.current)}><Search size={16} />{copy.search}</button>
+        <button disabled={!current} onClick={() => view.current && gotoLine(view.current)}>{copy.goTo}</button>
+      </div>
+      {error && <p className="editor-error" role="alert">{error}</p>}
+      {sessionError && <p className="editor-error" role="alert">{sessionError}</p>}
+      {closeBlocked && (
+        <div className="editor-actions editor-prompt">
+          <button onClick={() => void getCurrentWindow().destroy().catch(report)}>{copy.exitWithoutDrafts}</button>
+          <button onClick={() => setCloseBlocked(false)}>{copy.cancel}</button>
+        </div>
+      )}
+      {saveOptions && (
+        <div className="editor-actions editor-prompt" role="group" aria-label={copy.saveAs}>
+          <label>{copy.encoding}<select value={saveOptions.encoding} onChange={(event) => setSaveOptions({ ...saveOptions, encoding: event.target.value as Encoding })}>
+            {encodings.map((encoding) => <option key={encoding} value={encoding}>{copy.formats[encoding]}</option>)}
+          </select></label>
+          <label>{copy.endings}<select value={saveOptions.endings} onChange={(event) => setSaveOptions({ ...saveOptions, endings: event.target.value as Endings })}>
+            {endings.map((ending) => <option key={ending} value={ending}>{copy.formats[ending]}</option>)}
+          </select></label>
+          <button disabled={busy} onClick={() => saveTab(true, saveOptions)}>{copy.choosePath}</button>
+          <button disabled={busy} onClick={() => setSaveOptions(undefined)}>{copy.cancel}</button>
+        </div>
+      )}
+      {closeId && (
+        <div className="editor-actions editor-prompt" role="group" aria-label={copy.unsaved}>
+          <span>{copy.unsaved} · {tabs.current.get(closeId)?.title}</span>
+          <button disabled={busy} onClick={() => closeTab(closeId, true)}>{copy.discard}</button>
+          <button disabled={busy} onClick={() => setCloseId(undefined)}>{copy.cancel}</button>
+        </div>
+      )}
+      {tabs.current.size > 0 && (
+        <div className="document-tabs" aria-label={copy.documents}>
+          {Array.from(tabs.current.values(), (tab) => (
+            <div key={tab.id} className="document-tab" data-active={tab.id === activeId}>
+              <button disabled={busy || Boolean(saveOptions || closeId)} aria-current={tab.id === activeId ? "page" : undefined} onClick={() => activate(tab.id)}>
+                {tab.title}{dirty(tab) && <span title={copy.unsaved} aria-label={copy.unsaved}>●</span>}
+              </button>
+              <button disabled={busy || Boolean(saveOptions || closeId)} aria-label={copy.close + " " + tab.title} onClick={() => closeTab(tab.id)}><X size={14} /></button>
+            </div>
+          ))}
+        </div>
+      )}
+      {current ? (
+        <div className="editor-split">
+          <div className="code-host" ref={host} />
+          {showOutline && (
+            <aside className="outline" data-collapsed={outlineCollapsed} aria-label={copy.outline}>
+              <div className="outline-header">
+                {!outlineCollapsed && <h2><ListTree size={16} aria-hidden="true" />{copy.outline}</h2>}
+                <button className="outline-toggle" type="button" aria-expanded={!outlineCollapsed}
+                  aria-controls="program-outline-content"
+                  aria-label={outlineCollapsed ? copy.expandOutline : copy.collapseOutline}
+                  title={outlineCollapsed ? copy.expandOutline : copy.collapseOutline}
+                  onClick={() => setOutlineCollapsed(!outlineCollapsed)}>
+                  {outlineCollapsed ? <ChevronLeft size={18} aria-hidden="true" /> : <ChevronRight size={18} aria-hidden="true" />}
+                </button>
+              </div>
+              <div id="program-outline-content" hidden={outlineCollapsed}>
+                <p>{copy.outlineNote}</p>
+                {outline.items.map(({ line, code, comment }, index) => (
+                  <button key={index} className="outline-item" onClick={() => jump(line)} title={comment}>
+                    <span>{code}</span><small>{line}</small>{comment && <span>{comment}</span>}
+                  </button>
+                ))}
+                {outline.truncated && <p>{copy.outlineLimit}</p>}
+              </div>
+            </aside>
+          )}
+        </div>
+      ) : <div className="editor-empty">{ready ? copy.empty : ru.loading}</div>}
+      <div className="editor-status" role="status">
+        {current && cursorLine && <span>{copy.line} {cursorLine.number}, {copy.column} {current.state.selection.main.head - cursorLine.from + 1} · {copy.formats[current.format.encoding]} · {copy.formats[current.format.endings]}</span>}
+        <span>{busy ? ru.loading : status}</span>
+      </div>
+    </section>
+  );
+}
