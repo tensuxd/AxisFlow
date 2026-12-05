@@ -2,16 +2,17 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Text } from "@codemirror/state";
 import { useEffect, useRef, useState } from "react";
 import { ru } from "../../locales/ru";
+import { Backplot, type PlotData, type PlotSetup, type Point } from "./Backplot";
 
-type Profile = "haas" | "fanuc" | "sinumerikIso";
-interface Summary {
-  status: "complete" | "stopped" | "cancelled";
+type Profile = "generic" | "haas" | "fanuc" | "sinumerikIso";
+interface Summary extends PlotData {
+  status: "complete" | "partial" | "stopped" | "cancelled";
   rapid: number;
   linear: number;
   arcs: number;
-  endMm: [number, number, number] | null;
   diagnostic: { line: number; column: number; code: string; detail: string } | null;
-  assumptions: { workSystems: number[]; lengthRegisters: number[] };
+  assumptions: { workSystems: number[]; lengthRegisters: number[]; workSystemOverlap: boolean; cutterCompensation: boolean };
+  drawingIncomplete: boolean;
 }
 
 const copy = ru.cnc;
@@ -47,9 +48,36 @@ function analysisOptions(profile: Profile, automaticPreview: boolean, programmed
   return { profile, automaticPreview, programmedCoordinates, toolLengthsMm, auxiliaryMCodes, workOffsetsMm };
 }
 
+const emptySetup: PlotSetup = {};
+
+function dimensions(raw: string, size: number, positive: boolean): number[] | undefined {
+  if (!raw.trim()) return undefined;
+  const fields = raw.trim().split(/\s+/);
+  const values = fields.map((field) => Number(field.replace(",", ".")));
+  if (values.length !== size || values.some((value, index) =>
+    !/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(fields[index])
+      || !Number.isFinite(value) || Math.abs(value) > 1e9 || (positive && value <= 0)
+  )) throw new Error(copy.invalidDimensions);
+  return values;
+}
+
+function macroOptions(raw: string): Record<string, number> {
+  const variables: Record<string, number> = {};
+  for (const entry of raw.trim().split(/\s+/).filter(Boolean)) {
+    const match = /^#?(\d+)=([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))$/.exec(entry);
+    if (!match) throw new Error(copy.invalidVariables);
+    const key = Number(match[1]);
+    const value = Number(match[2].replace(",", "."));
+    if (key === 0 || key > 4294967295 || !Number.isFinite(value) || Object.hasOwn(variables, key)) throw new Error(copy.invalidVariables);
+    variables[key] = value;
+  }
+  return variables;
+}
+
 export function CncAnalysis({ doc, jump }: { doc: Text; jump: (line: number) => void }) {
-  const [profile, setProfile] = useState<Profile>("haas");
-  const [result, setResult] = useState<{ doc: Text; profile: Profile; summary: Summary }>();
+  const [mode, setMode] = useState<"quick" | "advanced">("quick");
+  const [profile, setProfile] = useState<Profile>("generic");
+  const [result, setResult] = useState<{ doc: Text; summary: Summary; setup: PlotSetup }>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [programmed, setProgrammed] = useState(false);
@@ -57,33 +85,75 @@ export function CncAnalysis({ doc, jump }: { doc: Text; jump: (line: number) => 
   const [lengths, setLengths] = useState("");
   const [auxiliary, setAuxiliary] = useState("");
   const [offsets, setOffsets] = useState("");
-  const running = useRef(false);
-  const summary = result?.doc === doc && result.profile === profile ? result.summary : undefined;
+  const [stock, setStock] = useState("");
+  const [tool, setTool] = useState("");
+  const [start, setStart] = useState("");
+  const [variables, setVariables] = useState("");
+  const [view, setView] = useState<"iso" | "top">("iso");
+  const [reset, setReset] = useState(0);
+  const [retry, setRetry] = useState(0);
+  const request = useRef(0);
+  const current = result?.doc === doc ? result : undefined;
+  const summary = current?.summary;
   const issue = summary?.diagnostic;
 
-  useEffect(() => () => {
-    if (running.current) void invoke("cancel_cnc_analysis").catch(() => undefined);
-  }, []);
+  useEffect(() => {
+    if (mode !== "quick") return;
+    const sequence = ++request.current;
+    setError("");
+    setBusy(doc.length > 0);
+    if (!doc.length) return;
+    const timer = window.setTimeout(() => {
+      void invoke<Summary>("analyze_cnc", {
+        source: doc.toString(),
+        options: { profile, quickBackplot: true, workOffsetsMm: Array(6).fill(null) },
+      }).then((summary) => {
+        if (sequence === request.current) setResult({ doc, summary, setup: emptySetup });
+      }, (error: unknown) => {
+        if (sequence === request.current) setError(String(error));
+      }).finally(() => {
+        if (sequence === request.current) setBusy(false);
+      });
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+      if (sequence === request.current) request.current++;
+    };
+  }, [doc, mode, profile, retry]);
 
-  async function analyze() {
-    if (running.current) return;
-    setBusy(true);
-    running.current = true;
+  useEffect(() => () => { request.current++; }, []);
+
+  function invalidate() {
+    request.current++;
     setResult(undefined);
     setError("");
+    setBusy(false);
+  }
+
+  async function analyze() {
+    if (mode === "quick") { setRetry((value) => value + 1); return; }
+    const sequence = ++request.current;
+    setBusy(true);
+    setError("");
+    setResult(undefined);
     try {
-      const options = analysisOptions(profile, automatic, programmed, lengths, auxiliary, offsets);
+      const options = {
+        ...analysisOptions(profile, automatic, programmed, lengths, auxiliary, offsets),
+        startMm: dimensions(start, 3, false) ?? [0, 0, 0],
+        macroVariables: macroOptions(variables),
+      };
+      const setup = { stock: dimensions(stock, 3, true) as Point | undefined, tool: dimensions(tool, 2, true) as PlotSetup["tool"] };
       const summary = await invoke<Summary>("analyze_cnc", { source: doc.toString(), options });
-      setResult({ doc, profile, summary });
+      if (sequence === request.current) setResult({ doc, summary, setup });
     } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
+      if (sequence === request.current) setError(error instanceof Error ? error.message : String(error));
     } finally {
-      running.current = false;
-      setBusy(false);
+      if (sequence === request.current) setBusy(false);
     }
   }
 
   async function cancel() {
+    invalidate();
     try {
       await invoke("cancel_cnc_analysis");
     } catch (error) {
@@ -93,53 +163,65 @@ export function CncAnalysis({ doc, jump }: { doc: Text; jump: (line: number) => 
 
   return (
     <section className="cnc-analysis" aria-label={copy.panel}>
-      <div className="editor-actions">
-        <label>{copy.controller}<select value={profile} disabled={busy} onChange={(event) => {
-          setProfile(event.target.value as Profile);
-          setResult(undefined);
+      <div className="editor-actions backplot-toolbar">
+        <select aria-label={copy.mode} value={mode} onChange={(event) => {
+          invalidate();
+          setMode(event.target.value === "advanced" ? "advanced" : "quick");
         }}>
-          <option value="haas">Haas</option>
-          <option value="fanuc">Fanuc</option>
-          <option value="sinumerikIso">SINUMERIK ISO Milling</option>
-        </select></label>
-        <button type="button" onClick={() => void analyze()} disabled={busy}>{copy.run}</button>
-        {busy && <button type="button" onClick={() => void cancel()}>{copy.cancel}</button>}
-        <label><input type="checkbox" checked={programmed} disabled={busy} onChange={(event) => { setProgrammed(event.target.checked); setResult(undefined); }} />{copy.programmed}</label>
-        <span className="cnc-assumptions">{copy.assumptions}</span>
+          <option value="quick">Quick Backplot</option>
+          <option value="advanced">Advanced Backplot</option>
+        </select>
+        <button type="button" onClick={() => void analyze()} disabled={busy || !doc.length}>{copy.run}</button>
+        <button type="button" aria-pressed={view === "iso"} onClick={() => setView("iso")}>{copy.iso}</button>
+        <button type="button" aria-pressed={view === "top"} onClick={() => setView("top")}>{copy.top}</button>
+        <button type="button" onClick={() => setReset((value) => value + 1)}>{copy.fit}</button>
+        {busy && mode === "advanced" && <button type="button" onClick={() => void cancel()}>{copy.cancel}</button>}
       </div>
-      <details className="cnc-options">
+      {mode === "advanced" && <details className="cnc-options">
         <summary>{copy.machineData}</summary>
         <div className="editor-actions">
-          <label><input name="automaticPreview" type="checkbox" checked={automatic} disabled={busy} onChange={(event) => { setAutomatic(event.target.checked); setResult(undefined); }} />{copy.automaticPreview}</label>
-          <label>{copy.lengths}<input value={lengths} disabled={busy || programmed} placeholder="1=125.4 2=89" onChange={(event) => { setLengths(event.target.value); setResult(undefined); }} /></label>
-          <label>{copy.auxiliary}<input value={auxiliary} disabled={busy} placeholder="31, 33" onChange={(event) => { setAuxiliary(event.target.value); setResult(undefined); }} /></label>
-          <label>{copy.offsets}<textarea rows={2} value={offsets} disabled={busy} placeholder={"55 100 0 16.4\n56 200 0 16.4"} onChange={(event) => { setOffsets(event.target.value); setResult(undefined); }} /></label>
+          <label>{copy.controller}<select value={profile} disabled={busy} onChange={(event) => {
+            setProfile(event.target.value as Profile); invalidate();
+          }}>
+            <option value="generic">{copy.generic}</option>
+            <option value="haas">Haas</option>
+            <option value="fanuc">Fanuc</option>
+            <option value="sinumerikIso">SINUMERIK ISO Milling</option>
+          </select></label>
+          <label><input name="automaticPreview" type="checkbox" checked={automatic} disabled={busy} onChange={(event) => { setAutomatic(event.target.checked); invalidate(); }} />{copy.automaticPreview}</label>
+          <label><input name="programmedCoordinates" type="checkbox" checked={programmed} disabled={busy} onChange={(event) => { setProgrammed(event.target.checked); invalidate(); }} />{copy.programmed}</label>
+          <label>{copy.lengths}<input name="lengths" value={lengths} disabled={busy || programmed} placeholder="1=125.4 2=89" onChange={(event) => { setLengths(event.target.value); invalidate(); }} /></label>
+          <label>{copy.auxiliary}<input value={auxiliary} disabled={busy} placeholder="31, 33" onChange={(event) => { setAuxiliary(event.target.value); invalidate(); }} /></label>
+          <label>{copy.offsets}<textarea rows={2} value={offsets} disabled={busy} placeholder={"55 100 0 16.4\n56 200 0 16.4"} onChange={(event) => { setOffsets(event.target.value); invalidate(); }} /></label>
+          <label>{copy.start}<input value={start} disabled={busy} placeholder="0 0 0" onChange={(event) => { setStart(event.target.value); invalidate(); }} /></label>
+          <label>{copy.stock}<input value={stock} disabled={busy} placeholder="100 80 20" onChange={(event) => { setStock(event.target.value); invalidate(); }} /></label>
+          <label>{copy.tool}<input value={tool} disabled={busy} placeholder="10 50" onChange={(event) => { setTool(event.target.value); invalidate(); }} /></label>
+          <label>{copy.variables}<input value={variables} disabled={busy} placeholder="#100=25 #101=5" onChange={(event) => { setVariables(event.target.value); invalidate(); }} /></label>
         </div>
-      </details>
+      </details>}
       {error && <p className="editor-error" role="alert">{copy.failed} · {error}</p>}
-      {(busy || summary) && (
+      <div className="backplot-content">
+        {current ? <Backplot data={current.summary} setup={current.setup} view={view} reset={reset} />
+          : <div className="backplot-viewport"><span>{busy ? copy.running : doc.length ? copy.run : copy.noMotion}</span></div>}
+      </div>
+      {summary && (
         <div className="cnc-result" role="status">
-          {busy && <span>{copy.running}</span>}
-          {summary && (
-            <>
-              <strong>{copy.status[summary.status]}</strong>
-              {programmed && <span>{copy.programmedResult}</span>}
-              {auxiliary.trim() && <span>{copy.customResult}</span>}
-              <span>G0 · {summary.rapid} / G1 · {summary.linear} / G2–G3 · {summary.arcs}</span>
-              {summary.endMm && <span>{copy.end} · {summary.endMm.map((value, axis) => "XYZ"[axis] + " " + coordinate.format(value)).join("  ")} {copy.mm}</span>}
-              {(summary.assumptions.workSystems.length > 0 || summary.assumptions.lengthRegisters.length > 0) && (
-                <span className="cnc-assumed-offsets">
-                  {copy.assumedOffsets} {[...summary.assumptions.workSystems.map((number) => `G${number}`), ...summary.assumptions.lengthRegisters.map((number) => `H${number}`)].join(", ")}
-                </span>
-              )}
-              {issue && (
-                <button className="cnc-issue" type="button" onClick={() => jump(issue.line)}>
-                  {ru.editorUi.line} {issue.line} · {copy.diagnostics[issue.code] ?? copy.failed}
-                  {issue.detail && " · " + issue.detail}
-                </button>
-              )}
-            </>
+          <strong>{copy.status[summary.status]}</strong>
+          <span className="plot-key">{copy.legend}</span>
+          {mode === "advanced" && programmed && <span>{copy.programmedResult}</span>}
+          {mode === "advanced" && auxiliary.trim() && <span>{copy.customResult}</span>}
+          <span>G0 · {summary.rapid} / G1 · {summary.linear} / G2–G3 · {summary.arcs}</span>
+          {summary.endMm && <span>{copy.end} · {summary.endMm.map((value, axis) => "XYZ"[axis] + " " + coordinate.format(value)).join("  ")} {copy.mm}</span>}
+          {summary.assumptions.workSystemOverlap && <span className="cnc-assumed-offsets">{copy.overlap}</span>}
+          {summary.assumptions.cutterCompensation && <span className="cnc-assumed-offsets">{copy.cutterWarning}</span>}
+          {summary.drawingIncomplete && <span className="cnc-assumed-offsets">{copy.drawingIncomplete}</span>}
+          {(summary.assumptions.workSystems.length > 0 || summary.assumptions.lengthRegisters.length > 0) && (
+            <span className="cnc-assumed-offsets">{copy.assumedOffsets} {[...summary.assumptions.workSystems.map((number) => `G${number}`), ...summary.assumptions.lengthRegisters.map((number) => `H${number}`)].join(", ")}</span>
           )}
+          {issue && <button className="cnc-issue" type="button" onClick={() => jump(issue.line)}>
+            {ru.editorUi.line} {issue.line} · {copy.diagnostics[issue.code] ?? copy.failed}
+            {issue.detail && " · " + issue.detail}
+          </button>}
         </div>
       )}
     </section>

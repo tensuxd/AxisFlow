@@ -63,7 +63,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   const [restored, setRestored] = useState(false);
   const [busy, setBusy] = useState(false);
   const [outlineCollapsed, setOutlineCollapsed] = useState(false);
-  const [analysisOpen, setAnalysisOpen] = useState(false);
+  const [analysisOpen, setAnalysisOpen] = useState(true);
   const [saveOptions, setSaveOptions] = useState<Format>();
   const [closeId, setCloseId] = useState<string>();
   const [error, setError] = useState("");
@@ -287,7 +287,6 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
         <button disabled={!current} onClick={() => view.current && gotoLine(view.current)}>{copy.goTo}</button>
         <button type="button" disabled={!current} aria-expanded={analysisOpen && Boolean(current)} onClick={() => setAnalysisOpen(!analysisOpen)}>{ru.cnc.panel}</button>
       </div>
-      {analysisOpen && current && <CncAnalysis key={current.id} doc={current.state.doc} jump={jump} />}
       {error && <p className="editor-error" role="alert">{error}</p>}
       {sessionError && <p className="editor-error" role="alert">{sessionError}</p>}
       {closeBlocked && (
@@ -328,8 +327,9 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
         </div>
       )}
       {current ? (
-        <div className="editor-split">
+        <div className={analysisOpen ? "editor-split with-backplot" : "editor-split"}>
           <div className="code-host" ref={host} />
+          {analysisOpen && <CncAnalysis key={current.id} doc={current.state.doc} jump={jump} />}
           {showOutline && (
             <aside className="outline" data-collapsed={outlineCollapsed} aria-label={copy.outline}>
               <div className="outline-header">

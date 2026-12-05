@@ -11,6 +11,7 @@ pub type Point = [f64; 3];
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Profile {
+    Generic,
     #[default]
     Haas,
     Fanuc,
@@ -30,6 +31,8 @@ pub struct Options {
     pub programmed_coordinates: bool,
     /// Permit an explicitly reported zero substitute for absent machine offsets.
     pub automatic_preview: bool,
+    pub quick_backplot: bool,
+    pub macro_variables: std::collections::BTreeMap<u32, f64>,
     /// Machine-specific auxiliary functions explicitly declared geometry-neutral.
     pub auxiliary_m_codes: Vec<u16>,
 }
@@ -43,6 +46,8 @@ impl Default for Options {
             tool_lengths_mm: Default::default(),
             programmed_coordinates: false,
             automatic_preview: false,
+            quick_backplot: false,
+            macro_variables: Default::default(),
             auxiliary_m_codes: Vec::new(),
         }
     }
@@ -126,6 +131,7 @@ pub struct Diagnostic {
 #[serde(rename_all = "camelCase")]
 pub enum Status {
     Complete,
+    Partial,
     Stopped,
     Cancelled,
 }
@@ -146,6 +152,8 @@ pub struct Toolpath {
 pub struct OffsetAssumptions {
     pub work_systems: std::collections::BTreeSet<u8>,
     pub length_registers: std::collections::BTreeSet<u32>,
+    pub work_system_overlap: bool,
+    pub cutter_compensation: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum SampleError {

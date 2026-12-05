@@ -19,6 +19,9 @@ pub struct AnalysisSummary {
     end_mm: Option<Point>,
     diagnostic: Option<Diagnostic>,
     assumptions: OffsetAssumptions,
+    rapid_segments: Vec<f64>,
+    cut_segments: Vec<f64>,
+    drawing_incomplete: bool,
 }
 
 #[tauri::command]
@@ -45,12 +48,36 @@ pub async fn analyze_cnc(
             end_mm: path.motions.last().map(|motion| motion.end_mm),
             diagnostic: path.diagnostic,
             assumptions: path.assumptions,
+            rapid_segments: Vec::new(),
+            cut_segments: Vec::new(),
+            drawing_incomplete: false,
         };
+        const MAX_SEGMENTS: usize = 350_000;
         for motion in path.motions {
             match motion.geometry {
                 Geometry::Rapid => summary.rapid += 1,
                 Geometry::Linear => summary.linear += 1,
                 Geometry::Arc { .. } => summary.arcs += 1,
+            }
+            if worker_flag.load(Ordering::Relaxed) {
+                summary.status = Status::Cancelled;
+                summary.drawing_incomplete = true;
+                break;
+            }
+            let used = (summary.rapid_segments.len() + summary.cut_segments.len()) / 6;
+            match motion.sample(0.05, (MAX_SEGMENTS - used).min(16_384)) {
+                Ok(points) => {
+                    let target = if motion.geometry == Geometry::Rapid {
+                        &mut summary.rapid_segments
+                    } else {
+                        &mut summary.cut_segments
+                    };
+                    for pair in points.windows(2) {
+                        target.extend_from_slice(&pair[0]);
+                        target.extend_from_slice(&pair[1]);
+                    }
+                }
+                Err(_) => summary.drawing_incomplete = true,
             }
         }
         summary

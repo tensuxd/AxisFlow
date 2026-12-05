@@ -65,6 +65,64 @@ fn all_six_work_offsets_select_the_expected_origin() {
     assert_eq!(result.motions.len(), 6);
 }
 
+fn quick_options() -> Options {
+    Options {
+        quick_backplot: true,
+        profile: Profile::Generic,
+        work_offsets_mm: [None; 6],
+        ..Options::default()
+    }
+}
+
+#[test]
+fn quick_uses_programmed_tip_and_common_zero_without_h_or_d_tables() {
+    let source = "G21 G90 G17 G54 G0 X10 Y0\nG43 H1 Z100.\nG55 G0 X10 Y0 Z0\nG41 D2 G3 X0 Y10 I-10\nG40 G49 G91 G1 Z-1";
+    let path = interpret(source, &quick_options(), || false);
+    assert_eq!(path.status, Status::Complete, "{:?}", path.diagnostic);
+    point(path.motions[1].end_mm, [10.0, 0.0, 100.0]);
+    assert_eq!(path.motions[1].length_register, Some(1));
+    point(path.motions[2].end_mm, [10.0, 0.0, 0.0]);
+    assert!(matches!(path.motions[3].geometry, Geometry::Arc { .. }));
+    point(path.motions[4].end_mm, [0.0, 10.0, -1.0]);
+    assert!(path.assumptions.work_system_overlap);
+    assert!(path.assumptions.cutter_compensation);
+    assert!(path.assumptions.length_registers.is_empty());
+}
+
+#[test]
+fn quick_does_not_connect_across_unknown_g53_and_resumes_at_a_known_anchor() {
+    let source = "G0 X2 Y3 Z4\nG53 G0 Z0\nG91 G0 X1\nG90 G0 X7 Z8\nG1 X9";
+    let path = interpret(source, &quick_options(), || false);
+    assert_eq!(path.status, Status::Partial);
+    assert_eq!(path.diagnostic.unwrap().line, 2);
+    assert_eq!(path.motions.len(), 2);
+    assert_eq!(path.motions[0].source.line, 1);
+    assert_eq!(path.motions[1].source.line, 5);
+    point(path.motions[1].start_mm, [7.0, 3.0, 8.0]);
+    point(path.motions[1].end_mm, [9.0, 3.0, 8.0]);
+}
+
+#[test]
+fn quick_preserves_prefix_without_guessing_macros_or_transformations() {
+    for (block, expected) in [
+        ("G1 X#120", "undefinedMacro"),
+        ("G68 X0 Y0 R15", "unsupportedGCode"),
+    ] {
+        let source = format!("G0 X5\n{block}\nG0 X99");
+        let path = interpret(&source, &quick_options(), || false);
+        assert_eq!(path.status, Status::Stopped);
+        assert_eq!(path.motions.len(), 1);
+        assert_eq!(path.diagnostic.unwrap().code, expected);
+    }
+    let advanced = Options {
+        macro_variables: [(120, 25.0)].into(),
+        ..Options::default()
+    };
+    let path = interpret("G1 X#120", &advanced, || false);
+    assert_eq!(path.status, Status::Complete);
+    point(path.motions[0].end_mm, [25.0, 0.0, 0.0]);
+}
+
 #[test]
 fn reads_g10_in_order_and_keeps_unwritten_axes_unknown() {
     let source = "G90 G10 L2 P2 X40 Z16.4\nG90 G10 L10 P1 R125.4\nG55 G0 X2 Y3\nG43 H1 Z100\nG91 G10 L2 P2 X10\nG90 G0 X2";

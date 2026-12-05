@@ -33,6 +33,10 @@ struct State {
     work_offsets: [[Option<f64>; 3]; 6],
     tool_lengths: std::collections::BTreeMap<u32, f64>,
     assumptions: OffsetAssumptions,
+    position_known: [bool; 3],
+    work_systems_used: [bool; 6],
+    skipped: Option<Diagnostic>,
+    cutter_compensation: bool,
 }
 
 impl State {
@@ -55,6 +59,10 @@ impl State {
                 .map(|offset| offset.map_or([None; 3], |point| point.map(Some))),
             tool_lengths: options.tool_lengths_mm.clone(),
             assumptions: OffsetAssumptions::default(),
+            position_known: [true; 3],
+            work_systems_used: [false; 6],
+            skipped: None,
+            cutter_compensation: false,
         }
     }
 }
@@ -132,7 +140,7 @@ fn classify(words: &[Word], line: usize, options: &Options) -> Result<Words, Dia
                     Some(90 | 91) => 3,
                     Some(54..=59) => 4,
                     Some(93 | 94) => 5,
-                    Some(40) => 6,
+                    Some(40..=42) => 6,
                     Some(43 | 44 | 49) => 7,
                     Some(4 | 10 | 53) => 8,
                     Some(80) => 9,
@@ -174,7 +182,7 @@ fn classify(words: &[Word], line: usize, options: &Options) -> Result<Words, Dia
             }
             b'A' | b'B' | b'C' => return Err(word_error(line, word, "rotaryAxis")),
             b'X' | b'Y' | b'Z' | b'I' | b'J' | b'K' | b'R' | b'F' | b'S' | b'T' | b'N' | b'O'
-            | b'P' | b'H' | b'L' => &mut result.addresses[usize::from(word.address - b'A')],
+            | b'P' | b'H' | b'L' | b'D' => &mut result.addresses[usize::from(word.address - b'A')],
             _ => return Err(word_error(line, word, "unsupportedAddress")),
         };
         if slot.replace(word).is_some() {
@@ -207,7 +215,7 @@ fn work_offset(
         return Ok(value);
     }
     let system = (work + 54) as u8;
-    if options.automatic_preview {
+    if options.automatic_preview || options.quick_backplot {
         state.assumptions.work_systems.insert(system);
         return Ok(0.0);
     }
@@ -285,6 +293,7 @@ fn write_offsets(
         10 if register > 0
             && (state.tool_lengths.contains_key(&register) || state.tool_lengths.len() < 1024)
             && (options.programmed_coordinates
+                || options.quick_backplot
                 || !state.length.is_some_and(|(active, _)| active == register)) =>
         {
             let word = block.address(b'R').ok_or_else(error)?;
@@ -317,6 +326,15 @@ fn apply_length(
         return Ok(());
     }
     let error = |code, detail| diagnostic(line, column, code, detail);
+    if options.quick_backplot {
+        if command == Some(49) {
+            state.length = None;
+        } else if let Some(word) = register {
+            let number = id(word, line)?;
+            state.length = (number != 0).then_some((number, 0.0));
+        }
+        return Ok(());
+    }
     if command == Some(49) && register.is_some() {
         return Err(error("invalidLengthBlock", "G49/H"));
     }
@@ -418,6 +436,17 @@ fn apply_block(
     if let Some(value) = block.group(4) {
         state.work = usize::from(value - 54);
     }
+    if let Some(value) = block.group(6) {
+        state.cutter_compensation = value != 40;
+        state.assumptions.cutter_compensation |= state.cutter_compensation;
+    }
+    if let Some(word) = block.address(b'D') {
+        if !state.cutter_compensation {
+            return Err(word_error(line, word, "unsupportedAddress"));
+        }
+        id(word, line)?;
+        state.assumptions.cutter_compensation = true;
+    }
     if let Some(value) = block.group(5) {
         let next = value == 93;
         if state.inverse_time != next {
@@ -475,6 +504,7 @@ fn apply_block(
 
     let machine = nonmodal == Some(53);
     if machine
+        && !options.quick_backplot
         && !options.programmed_coordinates
         && state
             .length
@@ -488,6 +518,23 @@ fn apply_block(
     let Some(anchor) = move_word else {
         return Ok((None, finished));
     };
+    if machine && options.quick_backplot {
+        if b"IJKR"
+            .iter()
+            .any(|&letter| block.address(letter).is_some())
+        {
+            return Err(diagnostic(line, anchor.column, "invalidMachineMove", "G53"));
+        }
+        for (axis, &letter) in b"XYZ".iter().enumerate() {
+            if block.address(letter).is_some() {
+                state.position_known[axis] = false;
+            }
+        }
+        state
+            .skipped
+            .get_or_insert_with(|| diagnostic(line, anchor.column, "unknownMachineOrigin", "G53"));
+        return Ok((None, finished));
+    }
     let arc_mode = matches!(state.mode, Mode::Clockwise | Mode::Counterclockwise);
     if state.mode == Mode::Off {
         return Err(word_error(line, anchor, "missingMotionMode"));
@@ -502,8 +549,15 @@ fn apply_block(
     }
 
     let mut end = state.position;
+    let start_known = state.position_known.iter().all(|known| *known);
+    if !machine {
+        state.work_systems_used[state.work] = true;
+    }
     for (axis, letter) in b"XYZ".iter().copied().enumerate() {
         if let Some(word) = block.address(letter) {
+            if !state.absolute && !state.position_known[axis] {
+                continue;
+            }
             let base = if !state.absolute {
                 state.position[axis]
             } else if machine {
@@ -512,6 +566,9 @@ fn apply_block(
                 work_offset(state, options, state.work, axis, line, word.column)?
             };
             end[axis] = word.value * state.scale + base;
+            if !arc_mode {
+                state.position_known[axis] = true;
+            }
         }
     }
     if state.absolute && !machine && block.address(b'Z').is_some() {
@@ -519,6 +576,15 @@ fn apply_block(
     }
     if !bounded(end) {
         return Err(word_error(line, anchor, "coordinateLimit"));
+    }
+    if !start_known {
+        if !arc_mode {
+            state.position = end;
+        } else if b"XYZ".iter().any(|&letter| block.address(letter).is_some()) {
+            // An arc with unknown start cannot establish a reliable endpoint.
+            state.position_known.fill(false);
+        }
+        return Ok((None, finished));
     }
 
     let geometry = match state.mode {
@@ -579,7 +645,7 @@ pub fn interpret(source: &str, options: &Options, mut cancelled: impl FnMut() ->
         status: Status::Complete,
         motions: Vec::new(),
         diagnostic: None,
-        programmed_coordinates: options.programmed_coordinates,
+        programmed_coordinates: options.programmed_coordinates || options.quick_backplot,
         assumptions: OffsetAssumptions::default(),
     };
     let mut state = State::new(options);
@@ -589,6 +655,11 @@ pub fn interpret(source: &str, options: &Options, mut cancelled: impl FnMut() ->
         }
         if options.auxiliary_m_codes.len() > 256
             || options.tool_lengths_mm.len() > 1024
+            || options.macro_variables.len() > 1024
+            || options
+                .macro_variables
+                .values()
+                .any(|value| !value.is_finite())
             || options
                 .tool_lengths_mm
                 .values()
@@ -615,7 +686,7 @@ pub fn interpret(source: &str, options: &Options, mut cancelled: impl FnMut() ->
                 return Ok(Status::Cancelled);
             }
             let line = index + 1;
-            let words = match parse(raw, line)? {
+            let words = match parse(raw, line, &options.macro_variables)? {
                 Block::Empty => continue,
                 Block::Delimiter => {
                     if delimiter_seen || body_seen {
@@ -640,8 +711,19 @@ pub fn interpret(source: &str, options: &Options, mut cancelled: impl FnMut() ->
         }
         Ok(Status::Complete)
     })();
+    state.assumptions.work_system_overlap = !state.assumptions.work_systems.is_empty()
+        && state
+            .work_systems_used
+            .into_iter()
+            .filter(|used| *used)
+            .count()
+            > 1;
     path.assumptions = state.assumptions;
     match outcome {
+        Ok(Status::Complete) if state.skipped.is_some() => {
+            path.status = Status::Partial;
+            path.diagnostic = state.skipped;
+        }
         Ok(status) => path.status = status,
         Err(error) => {
             path.status = Status::Stopped;

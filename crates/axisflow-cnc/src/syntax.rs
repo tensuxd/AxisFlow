@@ -13,7 +13,11 @@ pub(crate) enum Block {
     Words(Vec<Word>),
 }
 
-pub(crate) fn parse(text: &str, line: usize) -> Result<Block, Diagnostic> {
+pub(crate) fn parse(
+    text: &str,
+    line: usize,
+    variables: &std::collections::BTreeMap<u32, f64>,
+) -> Result<Block, Diagnostic> {
     let bytes = text.as_bytes();
     let mut words = Vec::new();
     let mut i = 0;
@@ -55,6 +59,41 @@ pub(crate) fn parse(text: &str, line: usize) -> Result<Block, Diagnostic> {
                 let begin = i;
                 if matches!(bytes.get(i), Some(b'+' | b'-')) {
                     i += 1;
+                }
+                if bytes.get(i) == Some(&b'#') && b"XYZIJKRFS".contains(&address) {
+                    let sign = if bytes.get(begin) == Some(&b'-') {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    i += 1;
+                    let variable = i;
+                    while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+                        i += 1;
+                    }
+                    let key = &text[variable..i];
+                    if key.is_empty() {
+                        return Err(error(
+                            column,
+                            "invalidNumber",
+                            char::from(address).to_string(),
+                        ));
+                    }
+                    let value = key
+                        .parse::<u32>()
+                        .ok()
+                        .and_then(|key| variables.get(&key))
+                        .copied()
+                        .ok_or_else(|| error(column, "undefinedMacro", format!("#{key}")))?;
+                    words.push(Word {
+                        address,
+                        value: value * sign,
+                        column,
+                    });
+                    if words.len() > 128 {
+                        return Err(error(column, "blockLimit", String::new()));
+                    }
+                    continue;
                 }
                 while matches!(bytes.get(i), Some(b'0'..=b'9')) {
                     i += 1;
