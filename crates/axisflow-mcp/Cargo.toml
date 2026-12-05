@@ -1,0 +1,8 @@
+[package]
+name = "axisflow-mcp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rmcp = { version = "1", features = ["server", "transport-io", "macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

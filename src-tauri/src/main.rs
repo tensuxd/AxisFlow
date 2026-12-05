@@ -1,0 +1,55 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod settings;
+
+use settings::{Settings, SettingsStore};
+use tauri::{Manager, State};
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Diagnostics {
+    version: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    log_path: String,
+}
+
+#[tauri::command]
+fn load_settings(store: State<'_, SettingsStore>) -> Result<Settings, String> {
+    store.load().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn save_settings(store: State<'_, SettingsStore>, settings: Settings) -> Result<(), String> {
+    store.save(&settings).map_err(|error| {
+        store.log("ERROR settings save failed");
+        error.to_string()
+    })
+}
+
+#[tauri::command]
+fn diagnostics(store: State<'_, SettingsStore>) -> Diagnostics {
+    Diagnostics {
+        version: env!("CARGO_PKG_VERSION"),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        log_path: store.log_path().display().to_string(),
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let store = SettingsStore::new(app.path().app_local_data_dir()?);
+            store.log(concat!("INFO startup ", env!("CARGO_PKG_VERSION")));
+            app.manage(store);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_settings,
+            save_settings,
+            diagnostics
+        ])
+        .run(tauri::generate_context!())
+        .expect("AxisFlow startup failed");
+}

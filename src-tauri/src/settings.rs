@@ -1,0 +1,159 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Read, Write},
+    path::PathBuf,
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    version: u8,
+    pub compact: bool,
+    pub sidebar: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            compact: false,
+            sidebar: true,
+        }
+    }
+}
+
+pub struct SettingsStore {
+    directory: PathBuf,
+    writes: Mutex<()>,
+}
+
+impl SettingsStore {
+    pub fn new(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            writes: Mutex::new(()),
+        }
+    }
+
+    pub fn load(&self) -> io::Result<Settings> {
+        let result = self.read();
+        if result.is_err() {
+            self.log("ERROR settings load failed");
+        }
+        result
+    }
+
+    fn read(&self) -> io::Result<Settings> {
+        let file = match fs::File::open(self.directory.join("settings.json")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.take(4097).read_to_end(&mut bytes)?;
+        if bytes.len() > 4096 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Settings file exceeds 4 KiB",
+            ));
+        }
+        let settings: Settings = serde_json::from_slice(&bytes)?;
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    pub fn save(&self, settings: &Settings) -> io::Result<()> {
+        settings.validate()?;
+        let _guard = self
+            .writes
+            .lock()
+            .map_err(|_| io::Error::other("Settings lock poisoned"))?;
+        fs::create_dir_all(&self.directory)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(&self.directory)?;
+        serde_json::to_writer_pretty(&mut temporary, settings)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(self.directory.join("settings.json"))?;
+        Ok(())
+    }
+
+    pub fn log_path(&self) -> PathBuf {
+        self.directory.join("axisflow.log")
+    }
+
+    pub fn log(&self, message: &str) {
+        let result = (|| -> io::Result<()> {
+            fs::create_dir_all(&self.directory)?;
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.log_path())?;
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            writeln!(file, "{timestamp} {message}")
+        })();
+        if let Err(error) = result {
+            eprintln!("AxisFlow log: {error}");
+        }
+    }
+}
+
+impl Settings {
+    fn validate(&self) -> io::Result<()> {
+        if self.version != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unsupported settings version",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_then_replaces_existing_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(folder.path().to_owned());
+        assert_eq!(store.load().unwrap(), Settings::default());
+        store.save(&Settings::default()).unwrap();
+        let settings = Settings {
+            compact: true,
+            sidebar: false,
+            ..Settings::default()
+        };
+        store.save(&settings).unwrap();
+        assert_eq!(store.load().unwrap(), settings);
+    }
+
+    #[test]
+    fn rejects_unknown_version_without_replacing_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(folder.path().to_owned());
+        store.save(&Settings::default()).unwrap();
+        assert!(store
+            .save(&Settings {
+                version: 2,
+                ..Settings::default()
+            })
+            .is_err());
+        assert_eq!(store.load().unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn reports_malformed_settings_and_preserves_bytes() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(folder.path().to_owned());
+        let path = folder.path().join("settings.json");
+        fs::write(&path, b"{").unwrap();
+        assert!(store.load().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+    }
+}
