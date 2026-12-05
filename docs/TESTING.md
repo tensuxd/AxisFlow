@@ -3,6 +3,7 @@
 - `cargo fmt --all -- --check` проверяет форматирование Rust.
 - `npm.cmd run build` запускает проверку TypeScript и сборку frontend.
 - `cargo test --workspace --locked` проверяет настройки, кодировки, окончания строк и обнаружение внешних изменений файла.
+- `cargo test -p axisflow-cnc --locked` проверяет модальные состояния на NC-фикстуре, шесть рабочих нулей, дуги в трёх плоскостях, спираль, остановку и отмену.
 - `npm.cmd run tauri -- build --debug --no-bundle` собирает Windows exe для проверки.
 - `node scripts/check-desktop.mjs` открывает собранное приложение в отдельном профиле WebView2, проверяет отображение окна, загрузку настроек и IPC диагностики.
 - `cargo build -p axisflow-mcp --locked` и `node scripts/check-mcp.mjs` проверяют инициализацию MCP, список инструментов и вызов инструмента версии.

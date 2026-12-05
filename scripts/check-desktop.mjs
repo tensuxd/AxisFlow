@@ -119,7 +119,7 @@ if (!editorSmoke) {
   const fixtureFolder = await mkdtemp(join(temporaryRoot, "axisflow-fixture-"));
   const fixture = join(fixtureFolder, basename(fixtureFolder) + ".nc");
   const copyPath = join(fixtureFolder, "copy.nc");
-  const original = "\ufeffO1000 (Smoke)\r\nN10 G0 X0\r\nT2 M6\r\n";
+  const original = "\ufeffO1000 (Smoke)\r\nN10 G0 X0\r\nT2 M6\r\nM31\r\nG43 H1 Z100.\r\n";
   await writeFile(fixture, original);
   let draftTitle;
 
@@ -150,6 +150,22 @@ if (!editorSmoke) {
       await selectFile(fixture);
       await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('N10 G0 X0')"));
       await eventually(() => evaluate("document.querySelector('.outline')?.textContent.includes('O1000')"));
+      await clickAction(6);
+      await evaluate("document.querySelector('.cnc-analysis .editor-actions button').click()");
+      await eventually(() => evaluate("document.querySelector('.cnc-result')?.textContent.includes('Z 100')"));
+      assert.match(await evaluate("document.querySelector('.cnc-assumed-offsets').textContent"), /G54, H1/);
+      await evaluate("document.querySelector('.cnc-options').open = true; document.querySelector('[name=automaticPreview]').click()");
+      await evaluate("document.querySelector('.cnc-analysis .editor-actions button').click()");
+      await eventually(() => evaluate("document.querySelector('.cnc-result')?.textContent.includes('G0 · 1')"));
+      assert.match(await evaluate("document.querySelector('.cnc-issue').textContent"), /Строка 5.*H1/);
+      await evaluate("document.querySelector('.cnc-options input:not([type=checkbox])').focus()");
+      await command("Input.insertText", { text: "1=125.4" });
+      await evaluate("document.querySelector('.cnc-analysis .editor-actions button').click()");
+      await eventually(() => evaluate("document.querySelector('.cnc-result')?.textContent.includes('Z 225,4')"));
+      await evaluate("document.querySelector('.cnc-analysis input[type=checkbox]').click()");
+      await evaluate("document.querySelector('.cnc-options').open = false; document.querySelector('.cnc-analysis .editor-actions button').click()");
+      await eventually(() => evaluate("document.querySelector('.cnc-result')?.textContent.includes('Z 100')"));
+      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /без компенсации длины.*G0 · 2/);
       const outlineWidth = await evaluate("document.querySelector('.outline').getBoundingClientRect().width");
       await evaluate("document.querySelector('.outline-toggle').click()");
       assert.ok(await eventually(() => evaluate(`document.querySelector('.outline-toggle').getAttribute('aria-expanded') === 'false' && document.querySelector('#program-outline-content').hidden && document.querySelector('.outline').getBoundingClientRect().width < ${outlineWidth}`)));
@@ -174,8 +190,11 @@ if (!editorSmoke) {
       await eventually(() => evaluate("!document.querySelector('.editor-actions button').disabled"));
       await clickAction(0);
       await eventually(() => evaluate("document.querySelectorAll('.document-tab').length === 2"));
-      await command("Input.insertText", { text: "O2000" });
-      await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('O2000')"));
+      await command("Input.insertText", { text: "G68" });
+      await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('G68')"));
+      await evaluate("document.querySelector('.cnc-analysis .editor-actions button').click()");
+      await eventually(() => evaluate("document.querySelector('.cnc-issue')?.textContent.includes('G68')"));
+      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /Траектория неполна.*Строка 1/);
       await evaluate("document.querySelector('.document-tab[data-active=true] button:last-child').click()");
       await evaluate("document.querySelector('.editor-prompt button').click()");
       await eventually(() => evaluate("document.querySelectorAll('.document-tab').length === 1 && document.querySelector('.cm-content')?.textContent.includes('(Edit)')"));

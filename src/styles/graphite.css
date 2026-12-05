@@ -58,6 +58,15 @@ button:disabled { opacity: .42; cursor: default; }
 select { border: 1px solid var(--border); border-radius: 5px; color: var(--text); background: var(--canvas); padding: 4px 7px; }
 .editor-prompt { border-left: 2px solid var(--warning); }
 .editor-error { padding: 7px 14px; color: var(--error); }
+.cnc-analysis { flex-shrink: 0; background: var(--panel); }
+.cnc-options > summary { cursor: pointer; padding: 5px 14px; color: var(--muted); font-size: 13px; }
+.cnc-options input:not([type="checkbox"]), .cnc-options textarea { width: 150px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--canvas); color: var(--text); }
+.cnc-analysis input[type="checkbox"] { accent-color: var(--accent); }
+.cnc-assumptions, .cnc-result { color: var(--muted); font-size: 13px; }
+.cnc-result { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 6px 14px; border-bottom: 1px solid var(--border); }
+.cnc-result strong { color: var(--text); }
+.cnc-result .cnc-issue { color: var(--warning); }
+.cnc-assumed-offsets { color: var(--warning); }
 .document-tabs { display: flex; overflow: auto; flex-shrink: 0; background: var(--panel); border-bottom: 1px solid var(--border); }
 .document-tab { display: flex; flex-shrink: 0; align-items: center; border-right: 1px solid var(--border); border-top: 2px solid transparent; padding: 0 4px; max-width: 280px; }
 .document-tab[data-active="true"] { background: var(--canvas); border-top-color: var(--accent); }

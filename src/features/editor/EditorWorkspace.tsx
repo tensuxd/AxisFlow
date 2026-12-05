@@ -7,6 +7,7 @@ import { ChevronLeft, ChevronRight, FilePlus, FolderOpen, ListTree, Save, Search
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ru } from "../../locales/ru";
 import { gcode, gcodeColors, programOutline } from "./gcode";
+import { CncAnalysis } from "./CncAnalysis";
 import { files, type DocumentData, type Draft, type Encoding, type Endings, type Format, type OpenEncoding } from "./model";
 
 const copy = ru.editorUi;
@@ -62,6 +63,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   const [restored, setRestored] = useState(false);
   const [busy, setBusy] = useState(false);
   const [outlineCollapsed, setOutlineCollapsed] = useState(false);
+  const [analysisOpen, setAnalysisOpen] = useState(false);
   const [saveOptions, setSaveOptions] = useState<Format>();
   const [closeId, setCloseId] = useState<string>();
   const [error, setError] = useState("");
@@ -283,7 +285,9 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
         <button disabled={!current || busy || Boolean(saveOptions || closeId)} onClick={() => current && setSaveOptions({ ...current.format, endings: current.format.endings === "mixed" ? "crLf" : current.format.endings })}>{copy.saveAs}</button>
         <button disabled={!current} onClick={() => view.current && openSearchPanel(view.current)}><Search size={16} />{copy.search}</button>
         <button disabled={!current} onClick={() => view.current && gotoLine(view.current)}>{copy.goTo}</button>
+        <button type="button" disabled={!current} aria-expanded={analysisOpen && Boolean(current)} onClick={() => setAnalysisOpen(!analysisOpen)}>{ru.cnc.panel}</button>
       </div>
+      {analysisOpen && current && <CncAnalysis key={current.id} doc={current.state.doc} jump={jump} />}
       {error && <p className="editor-error" role="alert">{error}</p>}
       {sessionError && <p className="editor-error" role="alert">{sessionError}</p>}
       {closeBlocked && (

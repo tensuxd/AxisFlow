@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "crates/axisflow-mcp"]
+members = ["src-tauri", "crates/axisflow-cnc", "crates/axisflow-mcp"]
 resolver = "2"
 
 [workspace.package]
