@@ -60,6 +60,14 @@ select { border: 1px solid var(--border); border-radius: 5px; color: var(--text)
 .editor-error { padding: 7px 14px; color: var(--error); }
 .cnc-analysis { flex: 0 1 42%; min-width: 270px; min-height: 0; overflow: auto; display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--panel); }
 .backplot-toolbar button[aria-pressed="true"] { color: var(--accent); background: var(--surface); }
+.plot-offsets { flex-shrink: 0; padding: 6px 12px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+.plot-offsets summary { cursor: pointer; color: var(--text); }
+.plot-offsets p { margin: 6px 0; }
+.plot-offset-grid { display: grid; grid-template-columns: auto repeat(3, minmax(0, 1fr)); align-items: center; gap: 4px 8px; max-width: 460px; }
+.plot-offset-row { display: contents; }
+.plot-offset-row[data-used="true"] strong { color: var(--accent); }
+.plot-offset-grid input { min-width: 0; width: 100%; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--canvas); color: var(--text); }
+.plot-offset-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
 .backplot-content { flex: 1 0 180px; min-height: 180px; display: grid; }
 .backplot-viewport { overflow: hidden; min-height: 0; min-width: 0; display: grid; place-items: center; background: var(--canvas); color: var(--muted); font-size: 13px; }
 .backplot-viewport canvas { width: 100%; height: 100%; min-width: 0; min-height: 0; display: block; touch-action: none; }

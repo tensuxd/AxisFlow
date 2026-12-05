@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ru } from "../../locales/ru";
 import { gcode, gcodeColors, programOutline } from "./gcode";
 import { CncAnalysis } from "./CncAnalysis";
+import { emptyOffsets, type DisplayOffsets } from "./plotLayout";
 import { files, type DocumentData, type Draft, type Encoding, type Endings, type Format, type OpenEncoding } from "./model";
 
 const copy = ru.editorUi;
@@ -22,6 +23,7 @@ interface Tab {
   format: Format;
   state: EditorState;
   baseline?: Text;
+  plotOffsetsMm: DisplayOffsets;
 }
 
 const dirty = (tab: Tab) => !tab.baseline || !tab.baseline.eq(tab.state.doc);
@@ -30,10 +32,11 @@ function snapshot(tab: Tab): Draft {
   return {
     id: tab.id, title: tab.title, format: tab.format, text: tab.state.doc.toString(),
     dirty: dirty(tab), cursor: tab.state.selection.main.head,
+    plotOffsetsMm: tab.plotOffsetsMm,
   };
 }
 
-function makeTab(file: DocumentData, changed: boolean, cursor = 0): Tab {
+function makeTab(file: DocumentData, changed: boolean, cursor = 0, plotOffsetsMm = emptyOffsets): Tab {
   const state = EditorState.create({
     doc: file.text,
     selection: { anchor: Math.max(0, Math.min(file.text.length, cursor)) },
@@ -44,7 +47,7 @@ function makeTab(file: DocumentData, changed: boolean, cursor = 0): Tab {
       EditorView.contentAttributes.of({ "aria-label": copy.code }),
     ],
   });
-  return { id: file.id, title: file.title, format: file.format, state, baseline: changed ? undefined : state.doc };
+  return { id: file.id, title: file.title, format: file.format, state, baseline: changed ? undefined : state.doc, plotOffsetsMm };
 }
 
 export function EditorWorkspace({ visible, showOutline, openEncoding }: { visible: boolean; showOutline: boolean; openEncoding: OpenEncoding | null }) {
@@ -114,7 +117,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   useEffect(() => {
     void files.restore().then((session) => {
       if (session) {
-        for (const draft of session.drafts) tabs.current.set(draft.id, makeTab(draft, draft.dirty, draft.cursor));
+        for (const draft of session.drafts) tabs.current.set(draft.id, makeTab(draft, draft.dirty, draft.cursor, draft.plotOffsetsMm));
         const id = session.activeId && tabs.current.has(session.activeId)
           ? session.activeId : tabs.current.keys().next().value ?? null;
         active.current = id;
@@ -329,7 +332,11 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
       {current ? (
         <div className={analysisOpen ? "editor-split with-backplot" : "editor-split"}>
           <div className="code-host" ref={host} />
-          {analysisOpen && <CncAnalysis key={current.id} doc={current.state.doc} jump={jump} />}
+          {analysisOpen && <CncAnalysis key={current.id} doc={current.state.doc} jump={jump} currentLine={cursorLine?.number}
+            offsets={current.plotOffsetsMm} onOffsetsChange={(offsets) => {
+              current.plotOffsetsMm = offsets;
+              markChanged();
+            }} />}
           {showOutline && (
             <aside className="outline" data-collapsed={outlineCollapsed} aria-label={copy.outline}>
               <div className="outline-header">

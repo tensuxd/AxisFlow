@@ -21,7 +21,20 @@ pub struct AnalysisSummary {
     assumptions: OffsetAssumptions,
     rapid_segments: Vec<f64>,
     cut_segments: Vec<f64>,
+    rapid_ranges: Vec<PlotRange>,
+    cut_ranges: Vec<PlotRange>,
+    end_system: Option<u8>,
     drawing_incomplete: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlotRange {
+    start: usize,
+    count: usize,
+    line: usize,
+    work_system: Option<u8>,
+    start_system: Option<u8>,
 }
 
 #[tauri::command]
@@ -50,9 +63,13 @@ pub async fn analyze_cnc(
             assumptions: path.assumptions,
             rapid_segments: Vec::new(),
             cut_segments: Vec::new(),
+            rapid_ranges: Vec::new(),
+            cut_ranges: Vec::new(),
+            end_system: path.motions.last().and_then(|motion| motion.work_system),
             drawing_incomplete: false,
         };
         const MAX_SEGMENTS: usize = 350_000;
+        let mut previous = None;
         for motion in path.motions {
             match motion.geometry {
                 Geometry::Rapid => summary.rapid += 1,
@@ -65,13 +82,24 @@ pub async fn analyze_cnc(
                 break;
             }
             let used = (summary.rapid_segments.len() + summary.cut_segments.len()) / 6;
+            let start_system = previous
+                .filter(|(end, _)| *end == motion.start_mm)
+                .map_or(motion.work_system, |(_, system)| system);
+            previous = Some((motion.end_mm, motion.work_system));
             match motion.sample(0.05, (MAX_SEGMENTS - used).min(16_384)) {
                 Ok(points) => {
-                    let target = if motion.geometry == Geometry::Rapid {
-                        &mut summary.rapid_segments
+                    let (target, ranges) = if motion.geometry == Geometry::Rapid {
+                        (&mut summary.rapid_segments, &mut summary.rapid_ranges)
                     } else {
-                        &mut summary.cut_segments
+                        (&mut summary.cut_segments, &mut summary.cut_ranges)
                     };
+                    ranges.push(PlotRange {
+                        start: target.len() / 6,
+                        count: points.len() - 1,
+                        line: motion.source.line,
+                        work_system: motion.work_system,
+                        start_system,
+                    });
                     for pair in points.windows(2) {
                         target.extend_from_slice(&pair[0]);
                         target.extend_from_slice(&pair[1]);

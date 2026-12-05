@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Text } from "@codemirror/state";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ru } from "../../locales/ru";
-import { Backplot, type PlotData, type PlotSetup, type Point } from "./Backplot";
+import { Backplot, type PlotSetup } from "./Backplot";
+import { emptyOffsets, layoutPlot, spreadByX, systems, systemsInPlot, type DisplayOffsets, type PlotData, type Point } from "./plotLayout";
 
 type Profile = "generic" | "haas" | "fanuc" | "sinumerikIso";
 interface Summary extends PlotData {
@@ -74,7 +75,13 @@ function macroOptions(raw: string): Record<string, number> {
   return variables;
 }
 
-export function CncAnalysis({ doc, jump }: { doc: Text; jump: (line: number) => void }) {
+export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, onOffsetsChange }: {
+  doc: Text;
+  jump: (line: number) => void;
+  currentLine?: number;
+  offsets: DisplayOffsets;
+  onOffsetsChange: (offsets: DisplayOffsets) => void;
+}) {
   const [mode, setMode] = useState<"quick" | "advanced">("quick");
   const [profile, setProfile] = useState<Profile>("generic");
   const [result, setResult] = useState<{ doc: Text; summary: Summary; setup: PlotSetup }>();
@@ -92,10 +99,40 @@ export function CncAnalysis({ doc, jump }: { doc: Text; jump: (line: number) => 
   const [view, setView] = useState<"iso" | "top">("iso");
   const [reset, setReset] = useState(0);
   const [retry, setRetry] = useState(0);
+  const [showRapid, setShowRapid] = useState(true);
+  const [offsetRevision, setOffsetRevision] = useState(0);
+  const [offsetError, setOffsetError] = useState("");
   const request = useRef(0);
   const current = result?.doc === doc ? result : undefined;
   const summary = current?.summary;
   const issue = summary?.diagnostic;
+  const plot = useMemo(() => summary && layoutPlot(summary, displayOffsets, showRapid), [summary, displayOffsets, showRapid]);
+  const usedSystems = useMemo(() => summary ? systemsInPlot(summary) : [], [summary]);
+
+  function changeDisplayOffset(system: number, axis: number, input: HTMLInputElement) {
+    const raw = input.value.trim();
+    const value = Number(raw.replace(",", "."));
+    if ((raw && !/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(raw)) || !Number.isFinite(value) || Math.abs(value) > 1e9) {
+      input.value = String(displayOffsets[system - 54]?.[axis] ?? 0);
+      setOffsetError(copy.invalidDisplayOffset);
+      return;
+    }
+    setOffsetError("");
+    input.value = String(value);
+    if (value === (displayOffsets[system - 54]?.[axis] ?? 0)) return;
+    onOffsetsChange(displayOffsets.map((offset, index) => {
+      if (index !== system - 54) return offset;
+      const next: Point = offset ? [...offset] : [0, 0, 0];
+      next[axis] = value;
+      return next.some((coordinate) => coordinate !== 0) ? next : null;
+    }));
+  }
+
+  function replaceDisplayOffsets(offsets: DisplayOffsets) {
+    setOffsetError("");
+    setOffsetRevision((revision) => revision + 1);
+    onOffsetsChange(offsets);
+  }
 
   useEffect(() => {
     if (mode !== "quick") return;
@@ -175,8 +212,33 @@ export function CncAnalysis({ doc, jump }: { doc: Text; jump: (line: number) => 
         <button type="button" aria-pressed={view === "iso"} onClick={() => setView("iso")}>{copy.iso}</button>
         <button type="button" aria-pressed={view === "top"} onClick={() => setView("top")}>{copy.top}</button>
         <button type="button" onClick={() => setReset((value) => value + 1)}>{copy.fit}</button>
+        <button type="button" aria-pressed={showRapid} onClick={() => setShowRapid(!showRapid)}>G0</button>
         {busy && mode === "advanced" && <button type="button" onClick={() => void cancel()}>{copy.cancel}</button>}
       </div>
+      <details className="plot-offsets">
+        <summary>{copy.displayOffsets}</summary>
+        <p>{copy.displayOffsetsHint}</p>
+        <div className="plot-offset-grid">
+          <span>{copy.workSystem}</span>
+          {["X", "Y", "Z"].map((axis) => <span key={axis}>{axis} {copy.mm}</span>)}
+          {systems.map((system) => (
+            <div className="plot-offset-row" key={system} data-used={usedSystems.includes(system)}>
+              <strong>G{system}</strong>
+              {["X", "Y", "Z"].map((axis, index) => (
+                <input key={axis + offsetRevision} aria-label={`G${system} ${axis}`} inputMode="decimal"
+                  defaultValue={displayOffsets[system - 54]?.[index] ?? 0}
+                  onBlur={(event) => changeDisplayOffset(system, index, event.currentTarget)}
+                  onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+              ))}
+            </div>
+          ))}
+        </div>
+        {offsetError && <p role="alert">{offsetError}</p>}
+        <div className="plot-offset-actions">
+          <button type="button" disabled={!summary || usedSystems.length < 2} onClick={() => summary && replaceDisplayOffsets(spreadByX(summary))}>{copy.spreadX}</button>
+          <button type="button" onClick={() => replaceDisplayOffsets(emptyOffsets)}>{copy.resetDisplayOffsets}</button>
+        </div>
+      </details>
       {mode === "advanced" && <details className="cnc-options">
         <summary>{copy.machineData}</summary>
         <div className="editor-actions">
@@ -201,13 +263,14 @@ export function CncAnalysis({ doc, jump }: { doc: Text; jump: (line: number) => 
       </details>}
       {error && <p className="editor-error" role="alert">{copy.failed} · {error}</p>}
       <div className="backplot-content">
-        {current ? <Backplot data={current.summary} setup={current.setup} view={view} reset={reset} />
+        {current && plot ? <Backplot data={plot} setup={current.setup} view={view} reset={reset} currentLine={currentLine} onLine={jump} />
           : <div className="backplot-viewport"><span>{busy ? copy.running : doc.length ? copy.run : copy.noMotion}</span></div>}
       </div>
       {summary && (
         <div className="cnc-result" role="status">
           <strong>{copy.status[summary.status]}</strong>
           <span className="plot-key">{copy.legend}</span>
+          {plot && plot.hiddenTransitions > 0 && <span className="cnc-assumed-offsets">{copy.hiddenTransitions}</span>}
           {mode === "advanced" && programmed && <span>{copy.programmedResult}</span>}
           {mode === "advanced" && auxiliary.trim() && <span>{copy.customResult}</span>}
           <span>G0 · {summary.rapid} / G1 · {summary.linear} / G2–G3 · {summary.arcs}</span>

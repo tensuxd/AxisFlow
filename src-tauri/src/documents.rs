@@ -69,6 +69,8 @@ pub struct Draft {
     format: Format,
     dirty: bool,
     cursor: usize,
+    #[serde(default)]
+    plot_offsets_mm: [Option<[f64; 3]>; 6],
 }
 
 #[derive(Serialize, Deserialize)]

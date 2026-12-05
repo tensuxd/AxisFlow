@@ -1,17 +1,11 @@
 import { useEffect, useRef } from "react";
 import {
   Box3, BoxGeometry, BufferGeometry, CylinderGeometry, EdgesGeometry, Float32BufferAttribute,
-  LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, OrthographicCamera, Scene, Vector3, WebGLRenderer,
+  LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, OrthographicCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ru } from "../../locales/ru";
-
-export type Point = [number, number, number];
-export interface PlotData {
-  rapidSegments: number[];
-  cutSegments: number[];
-  endMm: Point | null;
-}
+import { lineAtSegment, segmentsForLine, type PlotData, type Point } from "./plotLayout";
 export interface PlotSetup {
   stock?: Point;
   tool?: [number, number];
@@ -22,6 +16,8 @@ interface PlotProps {
   setup: PlotSetup;
   view: "iso" | "top";
   reset: number;
+  currentLine?: number;
+  onLine: (line: number) => void;
 }
 
 const rapidColor = "#e8ae5c";
@@ -34,8 +30,17 @@ function includePoints(bounds: Box3, coordinates: number[]) {
   }
 }
 
-export function Backplot({ data, setup, view, reset }: PlotProps) {
+export function Backplot({ data, setup, view, reset, currentLine, onLine }: PlotProps) {
   const host = useRef<HTMLDivElement>(null);
+  const selected = useRef(currentLine);
+  const pickLine = useRef(onLine);
+  const refreshSelection = useRef<() => void>(undefined);
+
+  useEffect(() => { pickLine.current = onLine; }, [onLine]);
+  useEffect(() => {
+    selected.current = currentLine;
+    refreshSelection.current?.();
+  }, [currentLine]);
 
   useEffect(() => {
     const element = host.current;
@@ -56,7 +61,8 @@ export function Backplot({ data, setup, view, reset }: PlotProps) {
     try {
       renderer = new WebGLRenderer({ antialias: true, alpha: true });
     } catch {
-      return drawFallback(element, data, setup, center, span, view);
+      return drawFallback(element, data, setup, center, span, view,
+        () => selected.current, (line) => pickLine.current(line), (refresh) => { refreshSelection.current = refresh; });
     }
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.domElement.setAttribute("aria-label", ru.cnc.viewport);
@@ -72,19 +78,28 @@ export function Backplot({ data, setup, view, reset }: PlotProps) {
     controls.maxZoom = 30;
     controls.update();
 
-    function lines(values: number[], color: string) {
+    function geometryFor(values: number[]) {
       const points = new Float32Array(values.length);
       for (let index = 0; index < values.length; index += 3) {
         points[index] = values[index] - center.x;
         points[index + 1] = values[index + 1] - center.y;
         points[index + 2] = values[index + 2] - center.z;
       }
-      const geometry = new BufferGeometry().setAttribute("position", new Float32BufferAttribute(points, 3));
-      scene.add(new LineSegments(geometry, new LineBasicMaterial({ color })));
+      return new BufferGeometry().setAttribute("position", new Float32BufferAttribute(points, 3));
+    }
+    function lines(values: number[], color: string) {
+      const object = new LineSegments(geometryFor(values), new LineBasicMaterial({ color }));
+      scene.add(object);
+      return object;
     }
 
-    lines(data.rapidSegments, rapidColor);
-    lines(data.cutSegments, cutColor);
+    const rapid = lines(data.rapidSegments, rapidColor);
+    const cut = lines(data.cutSegments, cutColor);
+    const highlight = new LineSegments(geometryFor(segmentsForLine(data, selected.current)),
+      new LineBasicMaterial({ color: "#f0f6ff", depthTest: false }));
+    highlight.renderOrder = 2;
+    highlight.frustumCulled = false;
+    scene.add(highlight);
     const axes = Math.max(0.15, span * 0.07);
     lines([0, 0, 0, axes, 0, 0], "#f2797a");
     lines([0, 0, 0, 0, axes, 0], "#98c778");
@@ -112,6 +127,33 @@ export function Backplot({ data, setup, view, reset }: PlotProps) {
     }
 
     const render = () => renderer.render(scene, camera);
+    refreshSelection.current = () => {
+      highlight.geometry.dispose();
+      highlight.geometry = geometryFor(segmentsForLine(data, selected.current));
+      render();
+    };
+    const raycaster = new Raycaster();
+    let pointerDown: Vector2 | undefined;
+    const startPick = (event: PointerEvent) => {
+      pointerDown = event.button === 0 ? new Vector2(event.clientX, event.clientY) : undefined;
+    };
+    const endPick = (event: PointerEvent) => {
+      const start = pointerDown;
+      pointerDown = undefined;
+      if (!start || event.button !== 0 || start.distanceTo(new Vector2(event.clientX, event.clientY)) > 4) return;
+      const bounds = renderer.domElement.getBoundingClientRect();
+      raycaster.params.Line!.threshold = (camera.right - camera.left) * 5 / (bounds.width * camera.zoom);
+      raycaster.setFromCamera(new Vector2(
+        (event.clientX - bounds.left) / bounds.width * 2 - 1,
+        1 - (event.clientY - bounds.top) / bounds.height * 2,
+      ), camera);
+      const hit = raycaster.intersectObjects([rapid, cut], false)[0];
+      if (hit?.index === undefined) return;
+      const line = lineAtSegment(hit.object === rapid ? data.rapidRanges : data.cutRanges, Math.floor(hit.index / 2));
+      if (line !== undefined) pickLine.current(line);
+    };
+    renderer.domElement.addEventListener("pointerdown", startPick);
+    renderer.domElement.addEventListener("pointerup", endPick);
     const resize = () => {
       const width = Math.max(1, element.clientWidth);
       const height = Math.max(1, element.clientHeight);
@@ -132,6 +174,9 @@ export function Backplot({ data, setup, view, reset }: PlotProps) {
 
     return () => {
       observer.disconnect();
+      refreshSelection.current = undefined;
+      renderer.domElement.removeEventListener("pointerdown", startPick);
+      renderer.domElement.removeEventListener("pointerup", endPick);
       controls.dispose();
       for (const child of scene.children) {
         if (child instanceof LineSegments || child instanceof Mesh) {
@@ -151,24 +196,26 @@ export function Backplot({ data, setup, view, reset }: PlotProps) {
   </div>;
 }
 
-function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup, center: Vector3, span: number, view: PlotProps["view"]) {
+function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup, center: Vector3, span: number, view: PlotProps["view"],
+  selected: () => number | undefined, pick: (line: number) => void, installRefresh: (refresh?: () => void) => void) {
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-label", ru.cnc.viewport);
   element.append(canvas);
   const context = canvas.getContext("2d");
-  const resize = () => {
-    if (!context) return;
-    canvas.width = Math.max(1, element.clientWidth);
-    canvas.height = Math.max(1, element.clientHeight);
+  const project = (points: number[], index = 0): [number, number] => {
     const scale = Math.min(canvas.width, canvas.height) * 0.73 / span;
-    const project = (points: number[], index = 0): [number, number] => {
       const x = points[index] - center.x;
       const y = points[index + 1] - center.y;
       const z = points[index + 2] - center.z;
       return view === "top"
         ? [canvas.width / 2 + x * scale, canvas.height / 2 - y * scale]
         : [canvas.width / 2 + (x - y) * scale * 0.7, canvas.height / 2 - (z + (x + y) * 0.45) * scale];
-    };
+  };
+  const resize = () => {
+    if (!context) return;
+    canvas.width = Math.max(1, element.clientWidth);
+    canvas.height = Math.max(1, element.clientHeight);
+    const scale = Math.min(canvas.width, canvas.height) * 0.73 / span;
     if (setup.stock) {
       const [x, y, depth] = setup.stock;
       const corners = [
@@ -189,7 +236,7 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
       }
       context.stroke();
     }
-    for (const [values, color] of [[data.rapidSegments, rapidColor], [data.cutSegments, cutColor]] as const) {
+    for (const [values, color] of [[data.rapidSegments, rapidColor], [data.cutSegments, cutColor], [segmentsForLine(data, selected()), "#f0f6ff"]] as const) {
       context.beginPath();
       context.strokeStyle = color;
       for (let index = 0; index < values.length; index += 6) {
@@ -213,8 +260,32 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
       context.stroke();
     }
   };
+  const hitTest = (event: MouseEvent) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (event.clientX - rect.left) * canvas.width / rect.width;
+    const y = (event.clientY - rect.top) * canvas.height / rect.height;
+    let closest = 25;
+    let selectedLine: number | undefined;
+    for (const [values, ranges] of [[data.rapidSegments, data.rapidRanges], [data.cutSegments, data.cutRanges]] as const) {
+      for (let index = 0; index < values.length; index += 6) {
+        const [ax, ay] = project(values, index);
+        const [bx, by] = project(values, index + 3);
+        const dx = bx - ax;
+        const dy = by - ay;
+        const ratio = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+        const distance = (x - ax - ratio * dx) ** 2 + (y - ay - ratio * dy) ** 2;
+        if (distance < closest) {
+          closest = distance;
+          selectedLine = lineAtSegment(ranges, index / 6);
+        }
+      }
+    }
+    if (selectedLine !== undefined) pick(selectedLine);
+  };
+  canvas.addEventListener("click", hitTest);
+  installRefresh(resize);
   const observer = new ResizeObserver(resize);
   observer.observe(element);
   resize();
-  return () => { observer.disconnect(); canvas.remove(); };
+  return () => { observer.disconnect(); installRefresh(); canvas.remove(); };
 }
