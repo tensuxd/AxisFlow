@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Text } from "@codemirror/state";
+import { Box, Maximize, MoveHorizontal, RefreshCw, RotateCcw, Square, View, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ru } from "../../locales/ru";
 import { Backplot, type PlotSetup } from "./Backplot";
-import { emptyOffsets, layoutPlot, spreadByX, systems, systemsInPlot, type DisplayOffsets, type PlotData, type Point } from "./plotLayout";
+import { emptyOffsets, endpointForLine, layoutPlot, spreadByX, systems, systemsInPlot, type DisplayOffsets, type PlotData, type Point } from "./plotLayout";
 
 type Profile = "generic" | "haas" | "fanuc" | "sinumerikIso";
 interface Summary extends PlotData {
@@ -108,6 +109,9 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
   const issue = summary?.diagnostic;
   const plot = useMemo(() => summary && layoutPlot(summary, displayOffsets, showRapid), [summary, displayOffsets, showRapid]);
   const usedSystems = useMemo(() => summary ? systemsInPlot(summary) : [], [summary]);
+  const lineIsVisible = plot && [plot.cutRanges, plot.rapidRanges].some((ranges) => ranges.some((range) => range.line === currentLine));
+  const lineWasCalculated = summary && [summary.cutRanges, summary.rapidRanges].some((ranges) => ranges.some((range) => range.line === currentLine));
+  const frameEndpoint = summary && lineIsVisible ? endpointForLine(summary, currentLine) : [];
 
   function changeDisplayOffset(system: number, axis: number, input: HTMLInputElement) {
     const raw = input.value.trim();
@@ -208,12 +212,12 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
           <option value="quick">Quick Backplot</option>
           <option value="advanced">Advanced Backplot</option>
         </select>
-        <button type="button" onClick={() => void analyze()} disabled={busy || !doc.length}>{copy.run}</button>
-        <button type="button" aria-pressed={view === "iso"} onClick={() => setView("iso")}>{copy.iso}</button>
-        <button type="button" aria-pressed={view === "top"} onClick={() => setView("top")}>{copy.top}</button>
-        <button type="button" onClick={() => setReset((value) => value + 1)}>{copy.fit}</button>
-        <button type="button" aria-pressed={showRapid} onClick={() => setShowRapid(!showRapid)}>G0</button>
-        {busy && mode === "advanced" && <button type="button" onClick={() => void cancel()}>{copy.cancel}</button>}
+        <button type="button" onClick={() => void analyze()} disabled={busy || !doc.length}><RefreshCw size={16} aria-hidden="true" />{copy.run}</button>
+        <button type="button" aria-pressed={view === "iso"} onClick={() => setView("iso")}><Box size={16} aria-hidden="true" />{copy.iso}</button>
+        <button type="button" aria-pressed={view === "top"} onClick={() => setView("top")}><View size={16} aria-hidden="true" />{copy.top}</button>
+        <button type="button" onClick={() => setReset((value) => value + 1)}><Maximize size={16} aria-hidden="true" />{copy.fit}</button>
+        <button type="button" aria-pressed={showRapid} onClick={() => setShowRapid(!showRapid)}><Zap size={16} aria-hidden="true" />G0</button>
+        {busy && mode === "advanced" && <button type="button" onClick={() => void cancel()}><Square size={16} aria-hidden="true" />{copy.cancel}</button>}
       </div>
       <details className="plot-offsets">
         <summary>{copy.displayOffsets}</summary>
@@ -235,8 +239,8 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
         </div>
         {offsetError && <p role="alert">{offsetError}</p>}
         <div className="plot-offset-actions">
-          <button type="button" disabled={!summary || usedSystems.length < 2} onClick={() => summary && replaceDisplayOffsets(spreadByX(summary))}>{copy.spreadX}</button>
-          <button type="button" onClick={() => replaceDisplayOffsets(emptyOffsets)}>{copy.resetDisplayOffsets}</button>
+          <button type="button" disabled={!summary || usedSystems.length < 2} onClick={() => summary && replaceDisplayOffsets(spreadByX(summary))}><MoveHorizontal size={16} aria-hidden="true" />{copy.spreadX}</button>
+          <button type="button" onClick={() => replaceDisplayOffsets(emptyOffsets)}><RotateCcw size={16} aria-hidden="true" />{copy.resetDisplayOffsets}</button>
         </div>
       </details>
       {mode === "advanced" && <details className="cnc-options">
@@ -269,6 +273,12 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
       {summary && (
         <div className="cnc-result" role="status">
           <strong>{copy.status[summary.status]}</strong>
+          {currentLine !== undefined && <span className="backplot-frame">
+            {ru.editorUi.line} {currentLine} · {lineIsVisible ? copy.framePosition
+              : lineWasCalculated ? copy.frameFiltered
+              : summary.status === "stopped" && issue && currentLine >= issue.line ? copy.frameNotCalculated : copy.frameNoMotion}
+            {frameEndpoint.length === 3 && ` · ${frameEndpoint.map((value, axis) => "XYZ"[axis] + " " + coordinate.format(value)).join("  ")} ${copy.mm}`}
+          </span>}
           <span className="plot-key">{copy.legend}</span>
           {plot && plot.hiddenTransitions > 0 && <span className="cnc-assumed-offsets">{copy.hiddenTransitions}</span>}
           {mode === "advanced" && programmed && <span>{copy.programmedResult}</span>}

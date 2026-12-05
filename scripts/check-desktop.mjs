@@ -152,6 +152,7 @@ if (!editorSmoke) {
       await eventually(() => evaluate("document.querySelector('.outline')?.textContent.includes('O1000')"));
       await eventually(() => evaluate("document.querySelector('.cnc-result')?.textContent.includes('Z 100')"));
       await eventually(() => evaluate("document.querySelector('.backplot-viewport canvas')?.width > 1"));
+      assert.ok(await evaluate("Array.from(document.querySelectorAll('.editor-workspace > .editor-actions > button, .backplot-toolbar > button, .plot-offset-actions > button')).every((button) => button.querySelector('svg[aria-hidden=true]'))"));
       await evaluate("const mode = document.querySelector('.backplot-toolbar select'); mode.value = 'advanced'; mode.dispatchEvent(new Event('change', { bubbles: true }))");
       await evaluate("document.querySelector('.cnc-options').open = true; document.querySelector('[name=automaticPreview]').click()");
       await evaluate("document.querySelector('.cnc-analysis .editor-actions button').click()");
@@ -202,6 +203,7 @@ if (!editorSmoke) {
       await command("Input.dispatchKeyEvent", { type: "rawKeyDown", ...home });
       await command("Input.dispatchKeyEvent", { type: "keyUp", ...home });
       await eventually(() => evaluate("document.querySelector('.editor-status').textContent.includes('Строка 1,')"));
+      assert.match(await evaluate("document.querySelector('.backplot-frame').textContent"), /Строка 1.*X 2/);
       await evaluate("Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'Сверху').click()");
       const [x, y] = await evaluate(`(() => {
         const canvas = document.querySelector('.backplot-viewport canvas');
@@ -214,6 +216,7 @@ if (!editorSmoke) {
       await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x, y });
       await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x, y });
       await eventually(() => evaluate("document.querySelector('.editor-status').textContent.includes('Строка 3,')"));
+      assert.match(await evaluate("document.querySelector('.backplot-frame').textContent"), /Строка 3.*X 7/);
       await evaluate("Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').click()");
       await eventually(() => evaluate("Number(document.querySelector('.backplot-viewport')?.dataset.segments) === 1"));
       await evaluate("Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').click()");

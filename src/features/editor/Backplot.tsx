@@ -5,7 +5,7 @@ import {
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ru } from "../../locales/ru";
-import { lineAtSegment, segmentsForLine, type PlotData, type Point } from "./plotLayout";
+import { endpointForLine, lineAtSegment, segmentsForLine, type PlotData, type Point } from "./plotLayout";
 export interface PlotSetup {
   stock?: Point;
   tool?: [number, number];
@@ -114,22 +114,29 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine }: Plot
       scene.add(wire);
     }
 
-    if (data.endMm) {
-      const [diameter, height] = setup.tool ?? [span * 0.025, span * 0.075];
-      const tool = new Mesh(
-        new CylinderGeometry(diameter / 2, diameter / 2, height, 16),
-        new MeshBasicMaterial({ color: "#c7d8ea", transparent: true, opacity: 0.6 }),
-      );
-      tool.rotation.x = Math.PI / 2;
-      tool.position.fromArray(data.endMm).sub(center);
+    const [diameter, height] = setup.tool ?? [span * 0.025, span * 0.075];
+    const tool = new Mesh(
+      new CylinderGeometry(diameter / 2, diameter / 2, height, 16),
+      new MeshBasicMaterial({ color: "#c7d8ea", transparent: true, opacity: 0.85, depthTest: false }),
+    );
+    tool.rotation.x = Math.PI / 2;
+    tool.renderOrder = 3;
+    scene.add(tool);
+
+    function positionTool(values: number[]) {
+      tool.visible = values.length >= 3;
+      if (!tool.visible) return;
+      tool.position.fromArray(values, values.length - 3).sub(center);
       tool.position.z += height / 2;
-      scene.add(tool);
     }
+    positionTool(endpointForLine(data, selected.current));
 
     const render = () => renderer.render(scene, camera);
     refreshSelection.current = () => {
+      const values = segmentsForLine(data, selected.current);
       highlight.geometry.dispose();
-      highlight.geometry = geometryFor(segmentsForLine(data, selected.current));
+      highlight.geometry = geometryFor(values);
+      positionTool(endpointForLine(data, selected.current));
       render();
     };
     const raycaster = new Raycaster();
@@ -245,16 +252,17 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
       }
       context.stroke();
     }
-    if (data.endMm) {
+    const tip = endpointForLine(data, selected());
+    if (tip.length === 3) {
       context.beginPath();
       context.strokeStyle = "#c7d8ea";
       const [diameter, height] = setup.tool ?? [span * 0.025, span * 0.075];
-      const [x, y, z] = data.endMm;
+      const [x, y, z] = tip;
       if (view === "top") {
-        context.arc(...project(data.endMm), Math.max(diameter * scale / 2, 2), 0, Math.PI * 2);
+        context.arc(...project(tip), Math.max(diameter * scale / 2, 2), 0, Math.PI * 2);
       } else {
         context.lineWidth = Math.max(diameter * scale, 2);
-        context.moveTo(...project(data.endMm));
+        context.moveTo(...project(tip));
         context.lineTo(...project([x, y, z + height]));
       }
       context.stroke();

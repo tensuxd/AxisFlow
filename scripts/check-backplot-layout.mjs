@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyOffsets, layoutPlot, lineAtSegment, segmentsForLine, spreadByX } from "../src/features/editor/plotLayout.ts";
+import { emptyOffsets, endpointForLine, layoutPlot, lineAtSegment, segmentsForLine, spreadByX } from "../src/features/editor/plotLayout.ts";
 
 const program = {
   rapidSegments: [10, 0, 0, 2, 0, 0, 2, 0, 0, 2, 0, 3],
@@ -48,4 +48,14 @@ test("display offsets preserve cut geometry, avoid rapid bridges and keep source
 test("one click spreads the used systems in opposite directions around the first", () => {
   const offsets = spreadByX(program);
   assert.deepEqual(offsets, [null, [100, 0, 0], [-100, 0, 0], null, null, null]);
+});
+
+test("frame endpoint follows retract after drilling even with split motion batches", () => {
+  const data = {
+    ...program,
+    rapidRanges: [{ start: 0, count: 1, line: 7, order: 5 }],
+    cutRanges: [{ start: 0, count: 1, line: 7, order: 4 }],
+  };
+  assert.deepEqual(endpointForLine(data, 7), [2, 0, 0]);
+  assert.deepEqual(endpointForLine(data, 8), []);
 });

@@ -103,6 +103,39 @@ fn quick_does_not_connect_across_unknown_g53_and_resumes_at_a_known_anchor() {
 }
 
 #[test]
+fn quick_continues_next_operation_after_g28_and_plots_modal_g81_holes() {
+    let source = "G90 G17 G54 G0 X1 Y2 Z20\nG1 Z1 F100\nG91 G28 Z0 M09\nM1\nN2\nT2 M6\nG90 G55 G0 X10 Y5\nG43 H2 Z20\nG98 G81 R3 Z-5 F50\nG99 Y10\nG80\nG0 Z20";
+    let path = interpret(source, &quick_options(), || false);
+    assert_eq!(path.status, Status::Partial);
+    assert_eq!(path.diagnostic.unwrap().detail, "G28");
+    assert!(path
+        .motions
+        .iter()
+        .all(|motion| motion.source.line != 3 && motion.source.line != 8));
+    let hole: Vec<_> = path
+        .motions
+        .iter()
+        .filter(|motion| motion.source.line == 9)
+        .collect();
+    assert_eq!(hole.len(), 3);
+    assert_eq!(hole[0].geometry, Geometry::Rapid);
+    point(hole[0].end_mm, [10.0, 5.0, 3.0]);
+    assert_eq!(hole[1].geometry, Geometry::Linear);
+    point(hole[1].end_mm, [10.0, 5.0, -5.0]);
+    assert_eq!(hole[1].source.tool, Some(2));
+    point(hole[2].end_mm, [10.0, 5.0, 20.0]);
+    let second: Vec<_> = path
+        .motions
+        .iter()
+        .filter(|motion| motion.source.line == 10)
+        .collect();
+    assert_eq!(second.len(), 4);
+    point(second[2].end_mm, [10.0, 10.0, -5.0]);
+    point(second[3].end_mm, [10.0, 10.0, 3.0]);
+    assert_eq!(path.motions.last().unwrap().source.line, 12);
+}
+
+#[test]
 fn quick_preserves_prefix_without_guessing_macros_or_transformations() {
     for (block, expected) in [
         ("G1 X#120", "undefinedMacro"),

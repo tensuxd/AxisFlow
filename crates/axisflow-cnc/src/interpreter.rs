@@ -17,6 +17,14 @@ enum Mode {
     Off,
 }
 
+#[derive(Clone, Copy)]
+struct Drill {
+    depth: f64,
+    retract: f64,
+    initial: f64,
+    work: usize,
+}
+
 struct State {
     position: Point,
     mode: Mode,
@@ -37,6 +45,8 @@ struct State {
     work_systems_used: [bool; 6],
     skipped: Option<Diagnostic>,
     cutter_compensation: bool,
+    drill: Option<Drill>,
+    return_to_initial: bool,
 }
 
 impl State {
@@ -63,6 +73,8 @@ impl State {
             work_systems_used: [false; 6],
             skipped: None,
             cutter_compensation: false,
+            drill: None,
+            return_to_initial: true,
         }
     }
 }
@@ -70,7 +82,7 @@ impl State {
 #[derive(Default)]
 struct Words {
     addresses: [Option<Word>; 26],
-    groups: [Option<Word>; 11],
+    groups: [Option<Word>; 12],
     misc: Vec<Word>,
 }
 
@@ -142,9 +154,10 @@ fn classify(words: &[Word], line: usize, options: &Options) -> Result<Words, Dia
                     Some(93 | 94) => 5,
                     Some(40..=42) => 6,
                     Some(43 | 44 | 49) => 7,
-                    Some(4 | 10 | 53) => 8,
-                    Some(80) => 9,
+                    Some(4 | 10 | 28 | 53) => 8,
+                    Some(80 | 81) => 9,
                     Some(291) if options.profile == Profile::SinumerikIso => 10,
+                    Some(98 | 99) => 11,
                     _ => return Err(word_error(line, word, "unsupportedGCode")),
                 };
                 &mut result.groups[group]
@@ -372,11 +385,105 @@ fn apply_length(
     Ok(())
 }
 
+fn drill_block(
+    state: &mut State,
+    options: &Options,
+    block: &Words,
+    words: &[Word],
+    source: Source,
+    motions: &mut Vec<Motion>,
+) -> Result<(), Diagnostic> {
+    let error = || diagnostic(source.line, source.column, "invalidDrillingCycle", "G81");
+    if !state.absolute
+        || state.plane != Plane::Xy
+        || state.inverse_time
+        || state.cutter_compensation
+        || !state.position_known.iter().all(|known| *known)
+        || !block.misc.is_empty()
+        || words.iter().any(|word| !b"NGXYZRF".contains(&word.address))
+    {
+        return Err(error());
+    }
+    let start = state.position;
+    let mut cycle = if block.group(9) == Some(81) {
+        if block.address(b'Z').is_none() || block.address(b'R').is_none() {
+            return Err(error());
+        }
+        Drill {
+            depth: 0.0,
+            retract: 0.0,
+            initial: start[2],
+            work: state.work,
+        }
+    } else {
+        state.drill.ok_or_else(error)?
+    };
+    if cycle.work != state.work {
+        return Err(error());
+    }
+    for (address, target) in [(b'Z', &mut cycle.depth), (b'R', &mut cycle.retract)] {
+        if let Some(word) = block.address(address) {
+            *target = work_offset(state, options, state.work, 2, source.line, word.column)?
+                + word.value * state.scale
+                + state.length.map_or(0.0, |(_, length)| length);
+        }
+    }
+    if cycle.depth > cycle.retract || state.feed.is_none() {
+        return Err(error());
+    }
+    let mut hole = start;
+    for (axis, letter) in b"XY".iter().copied().enumerate() {
+        if let Some(word) = block.address(letter) {
+            hole[axis] = work_offset(state, options, state.work, axis, source.line, word.column)?
+                + word.value * state.scale;
+        }
+    }
+    let entry = start[2].max(cycle.retract);
+    let exit = if state.return_to_initial {
+        cycle.initial.max(cycle.retract)
+    } else {
+        cycle.retract
+    };
+    let targets = [
+        ([start[0], start[1], entry], Geometry::Rapid),
+        ([hole[0], hole[1], entry], Geometry::Rapid),
+        ([hole[0], hole[1], cycle.retract], Geometry::Rapid),
+        ([hole[0], hole[1], cycle.depth], Geometry::Linear),
+        ([hole[0], hole[1], exit], Geometry::Rapid),
+    ];
+    if targets.iter().any(|(point, _)| !bounded(*point)) {
+        return Err(error());
+    }
+    for (end, geometry) in targets {
+        if end == state.position {
+            continue;
+        }
+        motions.push(Motion {
+            source,
+            start_mm: state.position,
+            end_mm: end,
+            geometry,
+            feed: if geometry == Geometry::Linear {
+                state.feed
+            } else {
+                None
+            },
+            work_system: Some((state.work + 54) as u8),
+            length_register: state.length.map(|(number, _)| number),
+        });
+        state.position = end;
+    }
+    state.drill = Some(cycle);
+    state.work_systems_used[state.work] = true;
+    Ok(())
+}
+
 fn apply_block(
     state: &mut State,
     options: &Options,
     line: usize,
     words: &[Word],
+    motions: &mut Vec<Motion>,
 ) -> Result<(Option<Motion>, bool), Diagnostic> {
     let block = classify(words, line, options)?;
     let first = words[0].column;
@@ -406,6 +513,7 @@ fn apply_block(
     }
 
     if let Some(value) = block.group(0) {
+        state.drill = None;
         state.mode = match value {
             0 => Mode::Rapid,
             1 => Mode::Linear,
@@ -413,8 +521,9 @@ fn apply_block(
             3 => Mode::Counterclockwise,
             _ => unreachable!("only interpolation codes occupy group 01"),
         };
-    } else if block.group(9).is_some() {
+    } else if block.group(9) == Some(80) {
         state.mode = Mode::Off;
+        state.drill = None;
     }
     if let Some(value) = block.group(1) {
         state.plane = match value {
@@ -435,6 +544,9 @@ fn apply_block(
     }
     if let Some(value) = block.group(4) {
         state.work = usize::from(value - 54);
+    }
+    if let Some(value) = block.group(11) {
+        state.return_to_initial = value == 98;
     }
     if let Some(value) = block.group(6) {
         state.cutter_compensation = value != 40;
@@ -487,6 +599,49 @@ fn apply_block(
 
     let nonmodal = block.group(8);
     apply_length(state, options, &block, line, first)?;
+    if nonmodal == Some(28) && options.quick_backplot {
+        if state.drill.is_some()
+            || block.group(9) == Some(81)
+            || move_word.is_none()
+            || b"IJKR"
+                .iter()
+                .any(|&letter| block.address(letter).is_some())
+        {
+            return Err(diagnostic(line, first, "unsupportedGCode", "G28"));
+        }
+        for (axis, &letter) in b"XYZ".iter().enumerate() {
+            if block.address(letter).is_some() {
+                state.position_known[axis] = false;
+            }
+        }
+        state
+            .skipped
+            .get_or_insert_with(|| diagnostic(line, first, "unknownMachineOrigin", "G28"));
+        return Ok((None, finished));
+    }
+    if nonmodal == Some(28) {
+        return Err(diagnostic(line, first, "unsupportedGCode", "G28"));
+    }
+    if block.group(9) == Some(81) || (state.drill.is_some() && move_word.is_some()) {
+        if nonmodal.is_some() || block.group(0).is_some() {
+            return Err(diagnostic(line, first, "invalidDrillingCycle", "G81"));
+        }
+        drill_block(
+            state,
+            options,
+            &block,
+            words,
+            Source {
+                line,
+                column: move_word.map_or(first, |word| word.column),
+                program: state.program,
+                sequence,
+                tool: state.tool,
+            },
+            motions,
+        )?;
+        return Ok((None, finished));
+    }
     if nonmodal == Some(4) {
         let valid_delay = block.address(b'P').is_some_and(|word| word.value >= 0.0);
         if !valid_delay
@@ -698,7 +853,12 @@ pub fn interpret(source: &str, options: &Options, mut cancelled: impl FnMut() ->
                 Block::Words(words) => words,
             };
             body_seen = true;
-            let (motion, finished) = apply_block(&mut state, options, line, &words)?;
+            let (motion, finished) =
+                apply_block(&mut state, options, line, &words, &mut path.motions)?;
+            if path.motions.len() > MAX_MOTIONS {
+                path.motions.truncate(MAX_MOTIONS);
+                return Err(diagnostic(line, 1, "motionLimit", ""));
+            }
             if let Some(motion) = motion {
                 if path.motions.len() >= MAX_MOTIONS {
                     return Err(diagnostic(line, 1, "motionLimit", ""));

@@ -6,6 +6,7 @@ export interface PlotRange {
   start: number;
   count: number;
   line: number;
+  order: number;
   workSystem: number | null;
   startSystem: number | null;
 }
@@ -117,4 +118,19 @@ export function segmentsForLine(data: PlotData, line: number | undefined): numbe
     }
   }
   return vertices;
+}
+
+export function endpointForLine(data: PlotData, line: number | undefined): number[] {
+  if (line === undefined) return [];
+  let latest = -1;
+  let endpoint: number[] = [];
+  for (const [ranges, vertices] of [[data.rapidRanges, data.rapidSegments], [data.cutRanges, data.cutSegments]] as const) {
+    for (const range of ranges) {
+      if (range.line !== line || range.order <= latest) continue;
+      latest = range.order;
+      const end = (range.start + range.count) * 6;
+      endpoint = vertices.slice(end - 3, end);
+    }
+  }
+  return endpoint;
 }

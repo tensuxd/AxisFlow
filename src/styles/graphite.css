@@ -53,6 +53,7 @@ footer [role="status"] { margin-inline-start: auto; }
 .editor-workspace[hidden] { display: none; }
 .editor-actions, .editor-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--panel); }
 .editor-actions button { padding: 6px 8px; }
+.editor-actions button > svg, .plot-offset-actions button > svg { flex-shrink: 0; }
 button:disabled { opacity: .42; cursor: default; }
 .editor-actions label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 select { border: 1px solid var(--border); border-radius: 5px; color: var(--text); background: var(--canvas); padding: 4px 7px; }

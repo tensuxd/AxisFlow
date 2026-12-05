@@ -33,6 +33,7 @@ struct PlotRange {
     start: usize,
     count: usize,
     line: usize,
+    order: usize,
     work_system: Option<u8>,
     start_system: Option<u8>,
 }
@@ -70,7 +71,7 @@ pub async fn analyze_cnc(
         };
         const MAX_SEGMENTS: usize = 350_000;
         let mut previous = None;
-        for motion in path.motions {
+        for (order, motion) in path.motions.into_iter().enumerate() {
             match motion.geometry {
                 Geometry::Rapid => summary.rapid += 1,
                 Geometry::Linear => summary.linear += 1,
@@ -97,6 +98,7 @@ pub async fn analyze_cnc(
                         start: target.len() / 6,
                         count: points.len() - 1,
                         line: motion.source.line,
+                        order,
                         work_system: motion.work_system,
                         start_system,
                     });

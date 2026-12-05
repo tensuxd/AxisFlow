@@ -3,7 +3,7 @@ import { EditorState, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { gotoLine, openSearchPanel } from "@codemirror/search";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ChevronLeft, ChevronRight, FilePlus, FolderOpen, ListTree, Save, Search, X } from "lucide-react";
+import { Box, ChevronLeft, ChevronRight, Crosshair, FileDown, FilePlus, FolderOpen, ListTree, Save, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ru } from "../../locales/ru";
 import { gcode, gcodeColors, programOutline } from "./gcode";
@@ -282,13 +282,13 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   return (
     <section className="editor-workspace" aria-label={ru.editor} hidden={!visible}>
       <div className="editor-actions">
-        <button disabled={!ready || busy || Boolean(saveOptions || closeId)} onClick={newTab}><FilePlus size={16} />{copy.new}</button>
-        <button disabled={!ready || busy || Boolean(saveOptions || closeId)} onClick={openTab}><FolderOpen size={16} />{copy.open}</button>
-        <button disabled={!current || busy || Boolean(saveOptions || closeId)} onClick={() => saveTab()}><Save size={16} />{copy.save}</button>
-        <button disabled={!current || busy || Boolean(saveOptions || closeId)} onClick={() => current && setSaveOptions({ ...current.format, endings: current.format.endings === "mixed" ? "crLf" : current.format.endings })}>{copy.saveAs}</button>
-        <button disabled={!current} onClick={() => view.current && openSearchPanel(view.current)}><Search size={16} />{copy.search}</button>
-        <button disabled={!current} onClick={() => view.current && gotoLine(view.current)}>{copy.goTo}</button>
-        <button type="button" disabled={!current} aria-expanded={analysisOpen && Boolean(current)} onClick={() => setAnalysisOpen(!analysisOpen)}>{ru.cnc.panel}</button>
+        <button disabled={!ready || busy || Boolean(saveOptions || closeId)} onClick={newTab}><FilePlus size={16} aria-hidden="true" />{copy.new}</button>
+        <button disabled={!ready || busy || Boolean(saveOptions || closeId)} onClick={openTab}><FolderOpen size={16} aria-hidden="true" />{copy.open}</button>
+        <button disabled={!current || busy || Boolean(saveOptions || closeId)} onClick={() => saveTab()}><Save size={16} aria-hidden="true" />{copy.save}</button>
+        <button disabled={!current || busy || Boolean(saveOptions || closeId)} onClick={() => current && setSaveOptions({ ...current.format, endings: current.format.endings === "mixed" ? "crLf" : current.format.endings })}><FileDown size={16} aria-hidden="true" />{copy.saveAs}</button>
+        <button disabled={!current} onClick={() => view.current && openSearchPanel(view.current)}><Search size={16} aria-hidden="true" />{copy.search}</button>
+        <button disabled={!current} onClick={() => view.current && gotoLine(view.current)}><Crosshair size={16} aria-hidden="true" />{copy.goTo}</button>
+        <button type="button" disabled={!current} aria-expanded={analysisOpen && Boolean(current)} onClick={() => setAnalysisOpen(!analysisOpen)}><Box size={16} aria-hidden="true" />{ru.cnc.panel}</button>
       </div>
       {error && <p className="editor-error" role="alert">{error}</p>}
       {sessionError && <p className="editor-error" role="alert">{sessionError}</p>}
