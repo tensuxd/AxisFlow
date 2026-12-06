@@ -4,8 +4,9 @@ import {
   LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, OrthographicCamera, Quaternion, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { ru } from "../../locales/ru";
-import { endpointForLine, lineAtSegment, rapidColor, segmentsForLine, unknownToolColor, type PlaybackTrace, type PlotData, type PlotRange, type Point } from "./plotLayout";
+import { useLocale } from "../../locales/locale";
+import { lastMoveForLine, lineAtSegment, segmentsForLine, type PlaybackTrace, type PlotData, type PlotRange, type Point } from "./plotLayout";
+import type { ProgramToolDimensions } from "./programTools";
 export interface PlotSetup {
   stock?: Point;
   tool?: [number, number];
@@ -19,7 +20,10 @@ export interface PlotProps {
   currentLine?: number;
   onLine: (line: number) => void;
   colors: Map<number | null, string>;
-  playback?: { display: Point; trace: PlaybackTrace };
+  rapidColor: string;
+  cutColor: string;
+  toolDimensions: ProgramToolDimensions;
+  playback?: { display: Point; trace: PlaybackTrace; tool: number | null };
   showOriginAxes: boolean;
 }
 
@@ -44,20 +48,22 @@ function includePoints(bounds: Box3, coordinates: number[]) {
   }
 }
 
-export function Backplot({ data, setup, view, reset, currentLine, onLine, colors, playback, showOriginAxes }: PlotProps) {
+export function Backplot({ data, setup, view, reset, currentLine, onLine, colors, rapidColor, cutColor,
+  toolDimensions, playback, showOriginAxes }: PlotProps) {
+  const { text: { cnc: copy } } = useLocale();
   const host = useRef<HTMLDivElement>(null);
   const orientation = useRef<SVGSVGElement>(null);
   const selected = useRef(currentLine);
   const pickLine = useRef(onLine);
-  const state = useRef({ playback, showOriginAxes });
+  const state = useRef({ playback, showOriginAxes, toolDimensions });
   const refreshSelection = useRef<() => void>(undefined);
 
   useEffect(() => { pickLine.current = onLine; }, [onLine]);
   useEffect(() => {
     selected.current = currentLine;
-    state.current = { playback, showOriginAxes };
+    state.current = { playback, showOriginAxes, toolDimensions };
     refreshSelection.current?.();
-  }, [currentLine, playback, showOriginAxes]);
+  }, [currentLine, playback, showOriginAxes, toolDimensions]);
 
   useEffect(() => {
     const element = host.current;
@@ -81,12 +87,12 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
       orientAxes(orientation.current, (axis) => view === "top"
         ? [[1, 0], [0, -1], [0, 0]][axis] as [number, number]
         : [[0.7, -0.45], [-0.7, -0.45], [0, -1]][axis] as [number, number]);
-      return drawFallback(element, data, setup, center, span, view, colors,
+      return drawFallback(element, { data, setup, view, colors, rapidColor, cutColor }, center, span,
         () => selected.current, () => state.current, (line) => pickLine.current(line),
         (refresh) => { refreshSelection.current = refresh; });
     }
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    renderer.domElement.setAttribute("aria-label", ru.cnc.viewport);
+    renderer.domElement.setAttribute("aria-hidden", "true");
     element.append(renderer.domElement);
 
     const scene = new Scene();
@@ -119,7 +125,7 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
     const vertexColors = new Float32Array(data.cutSegments.length);
     const color = new Color();
     for (const range of data.cutRanges) {
-      color.set(colors.get(range.tool) ?? unknownToolColor);
+      color.set(colors.get(range.tool) ?? cutColor);
       for (let vertex = range.start * 2; vertex < (range.start + range.count) * 2; vertex++) {
         color.toArray(vertexColors, vertex * 3);
       }
@@ -132,7 +138,7 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
     highlight.renderOrder = 2;
     highlight.frustumCulled = false;
     scene.add(highlight);
-    const partial = lines([0, 0, 0, 0, 0, 0], unknownToolColor);
+    const partial = lines([0, 0, 0, 0, 0, 0], cutColor);
     partial.frustumCulled = false;
     const axes = Math.max(0.15, span * 0.07);
     const originAxes = axisColors.map((color, axis) =>
@@ -147,25 +153,26 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
       scene.add(wire);
     }
 
-    const [diameter, height] = setup.tool ?? [span * 0.025, span * 0.075];
     const tool = new Mesh(
-      new CylinderGeometry(diameter / 2, diameter / 2, height, 16),
+      new CylinderGeometry(0.5, 0.5, 1, 16),
       new MeshBasicMaterial({ color: "#c7d8ea", transparent: true, opacity: 0.85, depthTest: false }),
     );
     tool.rotation.x = Math.PI / 2;
     tool.renderOrder = 3;
     scene.add(tool);
 
-    function positionTool(values: number[]) {
-      tool.visible = values.length >= 3;
-      if (!tool.visible) return;
-      tool.position.fromArray(values, values.length - 3).sub(center);
+    function positionTool(values: number[] | undefined, dimensions: [number, number]) {
+      tool.visible = Boolean(values);
+      if (!values) return;
+      const [diameter, height] = dimensions;
+      tool.scale.set(diameter, height, diameter);
+      tool.position.fromArray(values).sub(center);
       tool.position.z += height / 2;
     }
     const render = () => renderer.render(scene, camera);
     let highlightedLine = selected.current;
     const updateScene = () => {
-      const { playback, showOriginAxes } = state.current;
+      const { playback, showOriginAxes, toolDimensions } = state.current;
       const trace = playback?.trace;
       rapid.geometry.setDrawRange(0, trace ? trace.rapidCount * 2 : Infinity);
       cut.geometry.setDrawRange(0, trace ? trace.cutCount * 2 : Infinity);
@@ -180,14 +187,15 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
         attribute.setXYZ(0, x - center.x, y - center.y, z - center.z);
         attribute.setXYZ(1, px - center.x, py - center.y, pz - center.z);
         attribute.needsUpdate = true;
-        partial.material.color.set(leg.rapid ? rapidColor : colors.get(leg.tool) ?? unknownToolColor);
+        partial.material.color.set(leg.rapid ? rapidColor : colors.get(leg.tool) ?? cutColor);
       }
       if (!trace && highlightedLine !== selected.current) {
         highlightedLine = selected.current;
         highlight.geometry.dispose();
         highlight.geometry = geometryFor(segmentsForLine(data, highlightedLine));
       }
-      positionTool(playback?.display ?? endpointForLine(data, selected.current));
+      const move = playback ? undefined : lastMoveForLine(data, selected.current);
+      positionTool(playback?.display ?? move?.endpoint, dimensionsFor(toolDimensions, playback?.tool ?? move?.tool, setup, span));
     };
     refreshSelection.current = () => {
       updateScene();
@@ -260,16 +268,16 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [data, setup, view, reset, colors]);
+  }, [data, setup, view, reset, colors, rapidColor, cutColor]);
 
   const segmentCount = (data.rapidSegments.length + data.cutSegments.length) / 6;
   const trace = playback?.trace;
-  return <div className="backplot-viewport" data-segments={segmentCount}
+  return <div className="backplot-viewport" role="group" aria-label={copy.viewport} data-segments={segmentCount}
     data-traced-segments={trace ? trace.rapidCount + trace.cutCount : undefined}
     data-origin-axes={showOriginAxes} ref={host}>
-    {!segmentCount && <span>{ru.cnc.noMotion}</span>}
+    {!segmentCount && <span>{copy.noMotion}</span>}
     {segmentCount > 0 && <svg className="backplot-orientation" ref={orientation} viewBox="0 0 72 72"
-      role="img" aria-label={ru.cnc.orientationAxes}>
+      role="img" aria-label={copy.orientationAxes}>
       <circle cx="36" cy="36" r="34" className="orientation-background" />
       {axisColors.map((color, index) => <g key={color} fill={color}>
         <line x1="36" y1="36" stroke={color} strokeWidth="2" />
@@ -279,11 +287,19 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
   </div>;
 }
 
-function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup, center: Vector3, span: number, view: PlotProps["view"], colors: Map<number | null, string>,
-  selected: () => number | undefined, getState: () => Pick<PlotProps, "playback" | "showOriginAxes">,
+function dimensionsFor(dimensions: ProgramToolDimensions, tool: number | null | undefined, setup: PlotSetup, span: number): [number, number] {
+  const configured = tool == null ? undefined : dimensions[tool];
+  return [configured?.diameterMm ?? setup.tool?.[0] ?? span * 0.025,
+    configured?.stickoutMm ?? setup.tool?.[1] ?? span * 0.075];
+}
+
+function drawFallback(element: HTMLDivElement,
+  { data, setup, view, colors, rapidColor, cutColor }: Pick<PlotProps, "data" | "setup" | "view" | "colors" | "rapidColor" | "cutColor">,
+  center: Vector3, span: number, selected: () => number | undefined,
+  getState: () => Pick<PlotProps, "playback" | "showOriginAxes" | "toolDimensions">,
   pick: (line: number) => void, installRefresh: (refresh?: () => void) => void) {
   const canvas = document.createElement("canvas");
-  canvas.setAttribute("aria-label", ru.cnc.viewport);
+  canvas.setAttribute("aria-hidden", "true");
   element.append(canvas);
   const context = canvas.getContext("2d");
   if (!context) return () => canvas.remove();
@@ -304,7 +320,7 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
         : [canvas.width / 2 + (x - y) * scale * 0.7, canvas.height / 2 - (z + (x + y) * 0.45) * scale];
   };
   const resize = () => {
-    const { playback, showOriginAxes } = getState();
+    const { playback, showOriginAxes, toolDimensions } = getState();
     const trace = playback?.trace;
     canvas.width = Math.max(1, element.clientWidth);
     canvas.height = Math.max(1, element.clientHeight);
@@ -341,7 +357,7 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
     context.stroke();
     for (const [tool, ranges] of cutByTool) {
       context.beginPath();
-      context.strokeStyle = colors.get(tool) ?? unknownToolColor;
+      context.strokeStyle = colors.get(tool) ?? cutColor;
       for (const range of ranges) append(data.cutSegments, range.start * 6,
         Math.min(range.start + range.count, trace?.cutCount ?? Infinity) * 6);
       context.stroke();
@@ -349,7 +365,7 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
     if (trace?.partial && playback) {
       const { from, rapid, tool } = trace.partial;
       context.beginPath();
-      context.strokeStyle = rapid ? rapidColor : colors.get(tool) ?? unknownToolColor;
+      context.strokeStyle = rapid ? rapidColor : colors.get(tool) ?? cutColor;
       append([...from, ...playback.display], 0, 6);
       context.stroke();
     }
@@ -368,11 +384,12 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
       append([0, 0, 0, ...endpoint], 0, 6);
       context.stroke();
     });
-    const tip = playback?.display ?? endpointForLine(data, selected());
-    if (tip.length === 3) {
+    const move = playback ? undefined : lastMoveForLine(data, selected());
+    const tip = playback?.display ?? move?.endpoint;
+    if (tip) {
       context.beginPath();
       context.strokeStyle = "#c7d8ea";
-      const [diameter, height] = setup.tool ?? [span * 0.025, span * 0.075];
+      const [diameter, height] = dimensionsFor(toolDimensions, playback?.tool ?? move?.tool, setup, span);
       const [x, y, z] = tip;
       if (view === "top") {
         context.arc(...project(tip), Math.max(diameter * scale / 2, 2), 0, Math.PI * 2);

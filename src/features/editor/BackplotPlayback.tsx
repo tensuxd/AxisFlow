@@ -1,11 +1,9 @@
 import { Pause, Play, RotateCcw, SkipBack, SkipForward } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ru } from "../../locales/ru";
+import { useLocale } from "../../locales/locale";
 import { Backplot, type PlotProps } from "./Backplot";
 import { playbackFrames, playbackPose, type DisplayOffsets } from "./plotLayout";
 
-const copy = ru.cnc;
-const coordinate = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3, useGrouping: false });
 const speeds = [0.25, 0.5, 1, 2, 4];
 const framesPerSecond = 5;
 
@@ -13,6 +11,9 @@ export function BackplotPlayback({ offsets, onLine, ...plot }: Omit<PlotProps, "
   offsets: DisplayOffsets;
   onLine: (line: number, focus?: boolean) => void;
 }) {
+  const { text, locale } = useLocale();
+  const copy = text.cnc;
+  const coordinate = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 3, useGrouping: false }), [locale]);
   const { data, currentLine } = plot;
   const frames = useMemo(() => playbackFrames(data, offsets), [data, offsets]);
   const [position, setPosition] = useState<number>();
@@ -96,7 +97,7 @@ export function BackplotPlayback({ offsets, onLine, ...plot }: Omit<PlotProps, "
       <button type="button" disabled={position === undefined} aria-label={copy.fullPath} title={copy.fullPath} onClick={clear}>
         <RotateCcw size={16} aria-hidden="true" />
       </button>
-      <input type="range" aria-label={copy.timeline} aria-valuetext={`${ru.editorUi.line} ${pose.line}`}
+      <input type="range" aria-label={copy.timeline} aria-valuetext={`${text.editorUi.line} ${pose.line}`}
         min={0} max={frames.length} step="any" value={cursor}
         onChange={(event) => { setPlaying(false); seek(event.target.valueAsNumber); }} />
       <select aria-label={copy.playbackSpeed} title={copy.playbackSpeed} value={speed}
@@ -105,7 +106,7 @@ export function BackplotPlayback({ offsets, onLine, ...plot }: Omit<PlotProps, "
       </select>
       <span className="playback-position">{showPose ?
         <>
-        {ru.editorUi.line} {pose.line} · {pose.tool === null ? copy.unknownTool : `T${pose.tool}`} · {pose.point.map((value, axis) =>
+        {text.editorUi.line} {pose.line} · {pose.tool === null ? copy.unknownTool : `T${pose.tool}`} · {pose.point.map((value, axis) =>
           `${"XYZ"[axis]} ${coordinate.format(value)}`).join("  ")} {copy.mm}
         </> : `XYZ — ${copy.mm}`}</span>
     </div>}

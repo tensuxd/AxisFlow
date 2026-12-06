@@ -4,16 +4,19 @@ import { Tag, tags } from "@lezer/highlight";
 import type { Text } from "@codemirror/state";
 
 const blockNumber = Tag.define();
+const gCommand = Tag.define();
+const mCommand = Tag.define();
 
 export const gcode = StreamLanguage.define({
   name: "G-code",
   startState: () => ({}),
-  tokenTable: { blockNumber },
+  tokenTable: { blockNumber, gCommand, mCommand },
   token(stream) {
     if (stream.eatSpace()) return null;
     if (stream.match(/^(?:;.*|\([^)]*(?:\)|$))/)) return "comment";
     if (stream.match(/^#(?:\d+|<[^>]*>)/)) return "variableName";
-    if (stream.match(/^[GM]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)/i)) return "keyword";
+    if (stream.match(/^G\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)/i)) return "gCommand";
+    if (stream.match(/^M\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)/i)) return "mCommand";
     if (stream.match(/^N\s*\d+/i)) return "blockNumber";
     if (stream.match(/^[OTHD]\s*\d+/i)) return "labelName";
     if (stream.match(/^[XYZIJKRFS]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)/i)) return "number";
@@ -27,7 +30,8 @@ export const gcode = StreamLanguage.define({
 
 export const gcodeColors = syntaxHighlighting(HighlightStyle.define([
   { tag: tags.comment, color: "var(--muted)", fontStyle: "italic" },
-  { tag: tags.keyword, color: "var(--accent)" },
+  { tag: gCommand, class: "gcode-g-command" },
+  { tag: mCommand, class: "gcode-m-command" },
   { tag: tags.labelName, color: "var(--warning)" },
   { tag: blockNumber, class: "gcode-block-number" },
   { tag: tags.number, color: "var(--syntax-number)" },

@@ -17,10 +17,29 @@ export const ru = {
   retry: "Повторить",
   local: "Локальное рабочее пространство",
   theme: "Тема",
+  language: "Язык",
   version: "Версия",
   platform: "Платформа",
   log: "Файл журнала",
   fontSize: "Размер текста редактора",
+  motionColors: {
+    title: "Цвета команд и траектории",
+    g: "G-коды",
+    m: "M-коды",
+    rapid: "Быстрые ходы G0",
+    cut: "Рабочие ходы",
+    apply: "Сохранить цвета",
+    reset: "Цвета темы",
+  },
+  toolSettings: {
+    title: "Фрезы",
+    position: "Позиция",
+    name: "Название из программы",
+    diameter: "Диаметр, мм",
+    stickout: "Вылет, мм",
+    empty: "В программе не найдены позиции T.",
+    invalid: "Введите размер больше 0 и не более 100 000 мм или оставьте поле пустым.",
+  },
   cnc: {
     panel: "Backplot",
     hideDiagnostics: "Свернуть сводку и сообщения Backplot",
@@ -122,7 +141,7 @@ export const ru = {
       inputLimit: "Слишком большой исходный текст",
       invalidOptions: "Некорректные начальные координаты или смещения",
       motionLimit: "Слишком много перемещений",
-    } as Record<string, string>,
+    },
   },
   editorUi: {
     resizePanes: "Изменить ширину редактора и Backplot",
@@ -191,3 +210,5 @@ export const ru = {
     },
   },
 };
+
+export type Messages = typeof ru;

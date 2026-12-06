@@ -1,17 +1,20 @@
 import { basicSetup } from "codemirror";
-import { EditorState, type Text } from "@codemirror/state";
+import { Compartment, EditorState, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { gotoLine, openSearchPanel } from "@codemirror/search";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Box, ChevronLeft, ChevronRight, Crosshair, FileDown, FilePlus, FolderOpen, ListTree, Save, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { ru } from "../../locales/ru";
+import { useLocale } from "../../locales/locale";
+import type { Messages } from "../../locales/ru";
+import type { MotionColors } from "../../styles/themes";
+import type { ProgramToolDimensions } from "./programTools";
 import { gcode, gcodeColors, programOutline } from "./gcode";
 import { CncAnalysis } from "./CncAnalysis";
 import { emptyOffsets, type DisplayOffsets } from "./plotLayout";
 import { defaultLayout, files, type DocumentData, type Draft, type Encoding, type Endings, type Format, type OpenEncoding, type WorkspaceLayout } from "./model";
 
-const copy = ru.editorUi;
+const editorLocale = new Compartment();
 const encodings: Encoding[] = ["utf8", "utf8Bom", "windows1251", "windows1252"];
 const endings: Endings[] = ["lf", "crLf", "cr"];
 const defaultFormat: Format = { encoding: "utf8", endings: "crLf" };
@@ -24,6 +27,7 @@ interface Tab {
   state: EditorState;
   baseline?: Text;
   plotOffsetsMm: DisplayOffsets;
+  toolDimensions: ProgramToolDimensions;
 }
 
 const dirty = (tab: Tab) => !tab.baseline || !tab.baseline.eq(tab.state.doc);
@@ -33,24 +37,36 @@ function snapshot(tab: Tab): Draft {
     id: tab.id, title: tab.title, format: tab.format, text: tab.state.doc.toString(),
     dirty: dirty(tab), cursor: tab.state.selection.main.head,
     plotOffsetsMm: tab.plotOffsetsMm,
+    toolDimensions: tab.toolDimensions,
   };
 }
 
-function makeTab(file: DocumentData, changed: boolean, cursor = 0, plotOffsetsMm = emptyOffsets): Tab {
+function editorLabels(copy: Messages["editorUi"]) {
+  return [EditorState.phrases.of(copy.codeMirrorPhrases), EditorView.contentAttributes.of({ "aria-label": copy.code })];
+}
+
+function makeTab(copy: Messages["editorUi"], file: DocumentData, changed: boolean, draft?: Draft): Tab {
+  const cursor = draft?.cursor ?? 0;
   const state = EditorState.create({
     doc: file.text,
     selection: { anchor: Math.max(0, Math.min(file.text.length, cursor)) },
     extensions: [
       basicSetup, gcode, gcodeColors,
-      EditorState.phrases.of(copy.codeMirrorPhrases),
       EditorView.theme({}, { dark: true }),
-      EditorView.contentAttributes.of({ "aria-label": copy.code }),
+      editorLocale.of(editorLabels(copy)),
     ],
   });
-  return { id: file.id, title: file.title, format: file.format, state, baseline: changed ? undefined : state.doc, plotOffsetsMm };
+  return {
+    id: file.id, title: file.title, format: file.format, state, baseline: changed ? undefined : state.doc,
+    plotOffsetsMm: draft?.plotOffsetsMm ?? emptyOffsets, toolDimensions: draft?.toolDimensions ?? {},
+  };
 }
 
-export function EditorWorkspace({ visible, showOutline, openEncoding }: { visible: boolean; showOutline: boolean; openEncoding: OpenEncoding | null }) {
+export function EditorWorkspace({ visible, showOutline, openEncoding, motionColors }: {
+  visible: boolean; showOutline: boolean; openEncoding: OpenEncoding | null; motionColors: MotionColors;
+}) {
+  const { text } = useLocale();
+  const copy = text.editorUi;
   const tabs = useRef(new Map<string, Tab>());
   const active = useRef<string | null>(null);
   const view = useRef<EditorView | null>(null);
@@ -72,9 +88,9 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   const [saveOptions, setSaveOptions] = useState<Format>();
   const [closeId, setCloseId] = useState<string>();
   const [error, setError] = useState("");
-  const [sessionError, setSessionError] = useState("");
+  const [sessionError, setSessionError] = useState<"sessionReadError" | "sessionWriteError" | "sessionCloseError">();
   const [closeBlocked, setCloseBlocked] = useState(false);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<"saved">();
   const [outline, setOutline] = useState<ReturnType<typeof programOutline>>({ items: [], truncated: false });
   const current = activeId ? tabs.current.get(activeId) : undefined;
 
@@ -91,8 +107,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   }
 
   function report(error: unknown) {
-    const code = String(error);
-    setError(Object.hasOwn(copy.errors, code) ? copy.errors[code as keyof typeof copy.errors] : code);
+    setError(String(error));
   }
 
   function flushSession() {
@@ -104,10 +119,10 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
       const session = { activeId: active.current, drafts: Array.from(tabs.current.values(), snapshot), workspaceLayout: layoutRef.current };
       try {
         await files.persist(session);
-        setSessionError("");
+        setSessionError(undefined);
       } catch (error) {
         unsynced.current = true;
-        setSessionError(copy.sessionWriteError);
+        setSessionError("sessionWriteError");
         throw error;
       }
     });
@@ -139,7 +154,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
         savedLayout.editorShare = Math.max(18, Math.min(82, savedLayout.editorShare));
         layoutRef.current = savedLayout;
         setLayout(savedLayout);
-        for (const draft of session.drafts) tabs.current.set(draft.id, makeTab(draft, draft.dirty, draft.cursor, draft.plotOffsetsMm));
+        for (const draft of session.drafts) tabs.current.set(draft.id, makeTab(copy, draft, draft.dirty, draft));
         const id = session.activeId && tabs.current.has(session.activeId)
           ? session.activeId : tabs.current.keys().next().value ?? null;
         active.current = id;
@@ -147,7 +162,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
       }
       writableSession.current = true;
       setRestored(true);
-    }, () => setSessionError(copy.sessionReadError)).finally(() => setReady(true));
+    }, () => setSessionError("sessionReadError")).finally(() => setReady(true));
     return () => clearTimeout(timer.current);
   }, []);
 
@@ -164,9 +179,18 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
         setCloseBlocked(true);
       }
     });
-    void subscription.catch(() => setSessionError(copy.sessionCloseError));
+    void subscription.catch(() => setSessionError("sessionCloseError"));
     return () => { void subscription.then((unlisten) => unlisten(), () => undefined); };
   }, []);
+
+  useLayoutEffect(() => {
+    if (!ready) return;
+    for (const tab of tabs.current.values()) {
+      const transaction = tab.state.update({ effects: editorLocale.reconfigure(editorLabels(copy)) });
+      if (view.current?.state === tab.state) view.current.dispatch(transaction);
+      else tab.state = transaction.state;
+    }
+  }, [copy, ready]);
 
   useLayoutEffect(() => {
     if (!activeId || !host.current) return;
@@ -207,7 +231,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
     busyRef.current = true;
     setBusy(true);
     setError("");
-    setStatus("");
+    setStatus(undefined);
     try {
       await operation();
     } catch (error) {
@@ -227,7 +251,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
     for (let index = 2; used.has(title); index++) {
       title = copy.newName.replace(".nc", ` ${index}.nc`);
     }
-    tabs.current.set(id, makeTab({ id, title, format: defaultFormat, text: "" }, true));
+    tabs.current.set(id, makeTab(copy, { id, title, format: defaultFormat, text: "" }, true));
     activate(id);
   }
 
@@ -236,7 +260,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
       if (tabs.current.size >= tabLimit) throw "tabLimit";
       const file = await files.open(crypto.randomUUID(), openEncoding);
       if (!file) return;
-      if (!tabs.current.has(file.id)) tabs.current.set(file.id, makeTab(file, false));
+      if (!tabs.current.has(file.id)) tabs.current.set(file.id, makeTab(copy, file, false));
       activate(file.id);
     });
   }
@@ -252,7 +276,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
       current.format = file.format;
       current.baseline = savedDoc;
       setSaveOptions(undefined);
-      setStatus(copy.saved);
+      setStatus("saved");
       markChanged();
     });
   }
@@ -302,7 +326,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
 
   const cursorLine = current?.state.doc.lineAt(current.state.selection.main.head);
   return (
-    <section className="editor-workspace" aria-label={ru.editor} hidden={!visible}>
+    <section className="editor-workspace" aria-label={text.editor} hidden={!visible}>
       <div className="editor-actions">
         <button disabled={!ready || busy || Boolean(saveOptions || closeId)} onClick={newTab}><FilePlus size={16} aria-hidden="true" />{copy.new}</button>
         <button disabled={!ready || busy || Boolean(saveOptions || closeId)} onClick={openTab}><FolderOpen size={16} aria-hidden="true" />{copy.open}</button>
@@ -310,10 +334,10 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
         <button disabled={!current || busy || Boolean(saveOptions || closeId)} onClick={() => current && setSaveOptions({ ...current.format, endings: current.format.endings === "mixed" ? "crLf" : current.format.endings })}><FileDown size={16} aria-hidden="true" />{copy.saveAs}</button>
         <button disabled={!current} onClick={() => view.current && openSearchPanel(view.current)}><Search size={16} aria-hidden="true" />{copy.search}</button>
         <button disabled={!current} onClick={() => view.current && gotoLine(view.current)}><Crosshair size={16} aria-hidden="true" />{copy.goTo}</button>
-        <button type="button" disabled={!current} aria-expanded={analysisOpen && Boolean(current)} onClick={() => updateLayout({ backplotOpen: !analysisOpen })}><Box size={16} aria-hidden="true" />{ru.cnc.panel}</button>
+        <button type="button" disabled={!current} aria-expanded={analysisOpen && Boolean(current)} onClick={() => updateLayout({ backplotOpen: !analysisOpen })}><Box size={16} aria-hidden="true" />{text.cnc.panel}</button>
       </div>
-      {error && <p className="editor-error" role="alert">{error}</p>}
-      {sessionError && <p className="editor-error" role="alert">{sessionError}</p>}
+      {error && <p className="editor-error" role="alert">{Object.hasOwn(copy.errors, error) ? copy.errors[error as keyof typeof copy.errors] : error}</p>}
+      {sessionError && <p className="editor-error" role="alert">{copy[sessionError]}</p>}
       {closeBlocked && (
         <div className="editor-actions editor-prompt">
           <button onClick={() => void getCurrentWindow().destroy().catch(report)}>{copy.exitWithoutDrafts}</button>
@@ -381,7 +405,11 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
               }} />
           )}
           {analysisOpen && <CncAnalysis key={current.id} doc={current.state.doc} jump={jump} currentLine={cursorLine?.number}
-            layout={layout} onLayoutChange={updateLayout}
+            layout={layout} onLayoutChange={updateLayout} motionColors={motionColors}
+            toolDimensions={current.toolDimensions} onToolDimensionsChange={(dimensions) => {
+              current.toolDimensions = dimensions;
+              markChanged();
+            }}
             offsets={current.plotOffsetsMm} onOffsetsChange={(offsets) => {
               current.plotOffsetsMm = offsets;
               markChanged();
@@ -410,10 +438,10 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
             </aside>
           )}
         </div>
-      ) : <div className="editor-empty">{ready ? copy.empty : ru.loading}</div>}
+      ) : <div className="editor-empty">{ready ? copy.empty : text.loading}</div>}
       <div className="editor-status" role="status">
         {current && cursorLine && <span>{copy.line} {cursorLine.number}, {copy.column} {current.state.selection.main.head - cursorLine.from + 1} · {copy.formats[current.format.encoding]} · {copy.formats[current.format.endings]}</span>}
-        <span>{busy ? ru.loading : status}</span>
+        <span>{busy ? text.loading : status && copy[status]}</span>
       </div>
     </section>
   );

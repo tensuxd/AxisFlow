@@ -1,3 +1,5 @@
+import { Color, SRGBColorSpace } from "three";
+
 export type Point = [number, number, number];
 export type DisplayOffsets = (Point | null)[];
 export const systems = [54, 55, 56, 57, 58, 59] as const;
@@ -23,9 +25,6 @@ export interface PlotData {
 
 const origin: Point = [0, 0, 0];
 export const emptyOffsets: DisplayOffsets = systems.map(() => null);
-export const rapidColor = "#e8ae5c";
-export const unknownToolColor = "#aebbc9";
-const toolPalette = ["#64e5ce", "#9aafff", "#ff8fb8", "#b6dd75", "#c5a2ff", "#74caec", "#ffa087", "#e6a9dc"];
 
 interface PlaybackSegment {
   values: number[];
@@ -116,14 +115,19 @@ export function playbackPose(frames: PlaybackFrame[], position: number) {
   return { line: frame.line, tool, display, point, trace };
 }
 
-export function toolColors(data: PlotData): Map<number | null, string> {
+export function toolColors(data: PlotData, base: string): Map<number | null, string> {
   const tools = new Set(data.cutRanges.map(({ tool }) => tool ?? null));
   const colors = new Map<number | null, string>();
   const sorted = Array.from(tools).filter((tool): tool is number => tool !== null).sort((a, b) => a - b);
+  const color = new Color(base);
+  const { h, s, l } = color.getHSL({ h: 0, s: 0, l: 0 }, SRGBColorSpace);
+  if (tools.has(null)) colors.set(null, base);
   sorted.forEach((tool, index) => {
-    colors.set(tool, toolPalette[index] ?? `hsl(${Math.round(index * 137.508) % 360}, 70%, 73%)`);
+    const offset = index + Number(tools.has(null));
+    colors.set(tool, offset === 0 ? base : `#${color
+      .setHSL((h + offset * 0.381966) % 1, Math.max(0.48, s), Math.max(0.48, Math.min(l, 0.78)), SRGBColorSpace)
+      .getHexString()}`);
   });
-  if (tools.has(null)) colors.set(null, unknownToolColor);
   return colors;
 }
 
@@ -224,17 +228,21 @@ export function segmentsForLine(data: PlotData, line: number | undefined): numbe
   return vertices;
 }
 
-export function endpointForLine(data: PlotData, line: number | undefined): number[] {
-  if (line === undefined) return [];
+export function lastMoveForLine(data: PlotData, line: number | undefined) {
+  if (line === undefined) return undefined;
   let latest = -1;
-  let endpoint: number[] = [];
+  let move: { endpoint: number[]; tool: number | null } | undefined;
   for (const [ranges, vertices] of [[data.rapidRanges, data.rapidSegments], [data.cutRanges, data.cutSegments]] as const) {
     for (const range of ranges) {
       if (range.line !== line || range.order <= latest) continue;
       latest = range.order;
       const end = (range.start + range.count) * 6;
-      endpoint = vertices.slice(end - 3, end);
+      move = { endpoint: vertices.slice(end - 3, end), tool: range.tool };
     }
   }
-  return endpoint;
+  return move;
+}
+
+export function endpointForLine(data: PlotData, line: number | undefined): number[] {
+  return lastMoveForLine(data, line)?.endpoint ?? [];
 }

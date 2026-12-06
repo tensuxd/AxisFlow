@@ -98,7 +98,7 @@ async function removeTemporary(path, prefix) {
 async function diagnostics({ evaluate, eventually }) {
   const clock = "document.querySelector('footer > time:last-child')";
   const firstTick = await eventually(() => evaluate(`${clock}?.textContent`));
-  assert.match(firstTick, /\d{2}\.\d{2}\.\d{4}.*\d{2}:\d{2}:\d{2}/);
+  assert.match(firstTick, /\d{2}[./]\d{2}[./]\d{4}.*\d{2}:\d{2}:\d{2}/);
   await eventually(() => evaluate(`${clock}?.textContent !== ${JSON.stringify(firstTick)}`));
   await evaluate("document.querySelectorAll('nav button')[1].click()");
   await eventually(() => evaluate("document.querySelectorAll('.settings-panel input[type=checkbox]').length === 2"));
@@ -107,6 +107,31 @@ async function diagnostics({ evaluate, eventually }) {
   return eventually(() => evaluate(
     "Array.from(document.querySelectorAll('dd'), node => node.textContent).join('|')",
   ));
+}
+
+async function chooseSetting({ evaluate, eventually }, name, value, applied) {
+  const selector = `document.querySelector('select[name=${name}]')`;
+  await eventually(() => evaluate(`!!${selector} && !${selector}.matches(':disabled')`));
+  await evaluate(`(() => {
+    const select = ${selector};
+    if (select.value === ${JSON.stringify(value)}) return;
+    select.value = ${JSON.stringify(value)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await eventually(() => evaluate(`(${applied}) && !${selector}.matches(':disabled')`));
+}
+
+const customColors = { g: "#12ab34", m: "#ab34cd", rapid: "#ab6512", cut: "#12ab89" };
+const toolButton = "document.querySelector('.backplot-toolbar button[aria-haspopup=dialog]')";
+const toolDialog = "document.querySelector('.tool-settings[open]')";
+
+async function saveCustomColors({ evaluate, eventually }) {
+  await evaluate(`(() => {
+    const form = document.querySelector('.motion-color-form');
+    for (const [name, value] of Object.entries(${JSON.stringify(customColors)})) form.elements.namedItem(name).value = value;
+    form.querySelector('button[type=submit]').click();
+  })()`);
+  await eventually(() => evaluate("document.querySelector('.body').style.getPropertyValue('--g-command') === '#12ab34'"));
 }
 
 const temporaryRoot = await realpath(tmpdir());
@@ -119,7 +144,7 @@ if (!editorSmoke) {
   const fixtureFolder = await mkdtemp(join(temporaryRoot, "axisflow-fixture-"));
   const fixture = join(fixtureFolder, basename(fixtureFolder) + ".nc");
   const copyPath = join(fixtureFolder, "copy.nc");
-  const original = "\ufeffO1000 (Smoke)\r\nN10 G0 X0\r\nT2 M6\r\nG43 H1 Z100.\r\nG1 X8 F100\r\nT3 M6\r\nG1 X12\r\n";
+  const original = "\ufeffO1000 (Smoke)\r\nN10 G0 X0\r\nT2 M6 (FREZA 63)\r\nG43 H1 Z100.\r\nG1 X8 F100\r\nT3 M6 (FREZA 12)\r\nG1 X12\r\n";
   await writeFile(fixture, original);
   let draftTitle;
   let savedWindowSize;
@@ -132,6 +157,8 @@ if (!editorSmoke) {
       assert.match(info, /[\\/]com\.axisflow\.editor-smoke[\\/]axisflow\.log$/, "Use the dedicated editor-smoke configuration");
       await evaluate("document.querySelectorAll('nav button')[1].click()");
       await eventually(() => evaluate("Boolean(document.querySelector('.settings-panel input[type=checkbox]'))"));
+      await chooseSetting(desktop, "language", "ru", "document.documentElement.lang === 'ru-RU'");
+      await chooseSetting(desktop, "theme", "graphite", "document.documentElement.dataset.theme === 'graphite'");
       assert.equal(await evaluate("Boolean(document.querySelector('.sidebar'))"), false);
       if (await evaluate("document.querySelector('.shell').dataset.compact === 'true'")) {
         await evaluate("document.querySelector('.settings-panel input[type=checkbox]').click()");
@@ -164,6 +191,53 @@ if (!editorSmoke) {
       await eventually(() => evaluate("document.querySelector('.outline')?.textContent.includes('O1000')"));
       await eventually(() => evaluate("document.querySelector('.cnc-result')?.textContent.includes('Z 100')"));
       await eventually(() => evaluate("document.querySelector('.backplot-viewport canvas')?.width > 1"));
+      const graphite = await evaluate("getComputedStyle(document.documentElement).backgroundColor");
+      for (const [language, tag, label, plot, find] of [
+        ["en", "en-US", "Program text", "Toolpath", "Find"],
+        ["uk", "uk-UA", "Текст програми", "Траєкторія інструмента", "Знайти"],
+      ]) {
+        await evaluate("document.querySelectorAll('nav button')[1].click()");
+        if (language === "en") {
+          assert.equal(await evaluate("document.querySelector('select[name=theme]').options.length"), 15);
+          await chooseSetting(desktop, "theme", "light-modern", "document.documentElement.dataset.theme === 'light-modern'");
+          assert.equal(await evaluate("getComputedStyle(document.documentElement).colorScheme"), "light");
+          assert.notEqual(await evaluate("getComputedStyle(document.documentElement).backgroundColor"), graphite);
+        }
+        await chooseSetting(desktop, "language", language, `document.documentElement.lang === '${tag}'`);
+        await evaluate("document.querySelectorAll('nav button')[0].click()");
+        assert.equal(await evaluate("document.querySelector('.cm-content').getAttribute('aria-label')"), label);
+        assert.equal(await evaluate("document.querySelector('.backplot-viewport').getAttribute('aria-label')"), plot);
+        assert.ok(await evaluate("document.querySelector('.cm-content').textContent.includes('N10 G0 X0')"));
+        await clickAction(4);
+        await eventually(() => evaluate(`document.querySelector('.cm-search input[name=search]')?.placeholder === ${JSON.stringify(find)}`));
+        await evaluate("document.querySelector('.cm-search button[name=close]').click()");
+      }
+      await evaluate("document.querySelectorAll('nav button')[1].click()");
+      await chooseSetting(desktop, "language", "ru", "document.documentElement.lang === 'ru-RU'");
+      await chooseSetting(desktop, "theme", "graphite", "document.documentElement.dataset.theme === 'graphite'");
+      await saveCustomColors(desktop);
+      await evaluate("document.querySelectorAll('nav button')[0].click()");
+      assert.equal(await evaluate("getComputedStyle(document.querySelector('.cm-content .gcode-g-command')).color"), "rgb(18, 171, 52)");
+      assert.equal(await evaluate("getComputedStyle(document.querySelector('.cm-content .gcode-m-command')).color"), "rgb(171, 52, 205)");
+      assert.equal(await evaluate("document.querySelector('.plot-key i').style.backgroundColor"), "rgb(171, 101, 18)");
+      assert.equal(await evaluate("Array.from(document.querySelectorAll('.plot-key span')).find((item) => item.textContent.trim() === 'T2').querySelector('i').style.backgroundColor"), "rgb(18, 171, 137)");
+      await evaluate("document.querySelectorAll('nav button')[1].click()");
+      await chooseSetting(desktop, "theme", "abyss", "document.documentElement.dataset.theme === 'abyss'");
+      assert.equal(await evaluate("document.querySelector('.motion-color-form input[name=g]').value"), "#7fb7ff");
+      await chooseSetting(desktop, "theme", "graphite", "document.documentElement.dataset.theme === 'graphite'");
+      assert.equal(await evaluate("document.querySelector('.motion-color-form input[name=g]').value"), "#65ddba");
+      await evaluate("document.querySelectorAll('nav button')[0].click()");
+      await evaluate(`${toolButton}.click()`);
+      await eventually(() => evaluate(`!!${toolDialog}`));
+      assert.match(await evaluate(`${toolDialog}.querySelector('[data-tool="2"]').textContent`), /T2FREZA 63/);
+      assert.match(await evaluate(`${toolDialog}.querySelector('[data-tool="3"]').textContent`), /T3FREZA 12/);
+      await evaluate(`(() => {
+        const dialog = ${toolDialog};
+        dialog.querySelector('[name="diameter-2"]').value = "63";
+        dialog.querySelector('[name="stickout-2"]').value = "42,5";
+        dialog.querySelector('button[type=submit]').click();
+      })()`);
+      await eventually(() => evaluate(`!${toolDialog}`));
       assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.cm-content .gcode-block-number, .outline .gcode-block-number'), node => node.textContent)"), ["N10", "N10"]);
       assert.equal(await evaluate("document.querySelector('.backplot-viewport').hasAttribute('data-traced-segments')"), false);
       const cornerAxes = "document.querySelector('.backplot-orientation')";
@@ -348,6 +422,10 @@ if (-not [SmokeWindow]::SetWindowPos((Get-Process -Id ${app.pid}).MainWindowHand
 `;
       await powershell("powershell.exe", ["-NoProfile", "-EncodedCommand", Buffer.from(setWindowSize, "utf16le").toString("base64")], { windowsHide: true });
       savedWindowSize = await eventually(() => evaluate(`Math.abs(innerWidth - ${beforeSize[0]}) > 10 || Math.abs(innerHeight - ${beforeSize[1]}) > 10 ? [innerWidth, innerHeight] : null`));
+      await evaluate("document.querySelectorAll('nav button')[1].click()");
+      await chooseSetting(desktop, "theme", "solarized-dark", "document.documentElement.dataset.theme === 'solarized-dark'");
+      await chooseSetting(desktop, "language", "uk", "document.documentElement.lang === 'uk-UA'");
+      await saveCustomColors(desktop);
 
       await powershell("powershell.exe", ["-NoProfile", "-Command", `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`], { windowsHide: true });
       const [code] = await Promise.race([exited, delay(5000).then(() => Promise.reject(new Error("Closing the editor timed out")))]);
@@ -356,6 +434,12 @@ if (-not [SmokeWindow]::SetWindowPos((Get-Process -Id ${app.pid}).MainWindowHand
 
     await withDesktop(async ({ evaluate, eventually }) => {
       await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('(Draft)')"));
+      await eventually(() => evaluate("document.documentElement.lang === 'uk-UA' && document.documentElement.dataset.theme === 'solarized-dark'"));
+      assert.equal(await evaluate("document.querySelector('.body').style.getPropertyValue('--g-command')"), "#12ab34");
+      await evaluate("document.querySelectorAll('nav button')[1].click()");
+      await chooseSetting({ evaluate, eventually }, "language", "ru", "document.documentElement.lang === 'ru-RU'");
+      await chooseSetting({ evaluate, eventually }, "theme", "graphite", "document.documentElement.dataset.theme === 'graphite'");
+      await evaluate("document.querySelectorAll('nav button')[0].click()");
       assert.ok((await evaluate("document.querySelector('.document-tab[data-active=true]').textContent")).includes(draftTitle));
       assert.deepEqual(await evaluate("[innerWidth, innerHeight]"), savedWindowSize);
       assert.equal(await evaluate("document.querySelector('.shell').dataset.compact"), "true");
@@ -367,6 +451,11 @@ if (-not [SmokeWindow]::SetWindowPos((Get-Process -Id ${app.pid}).MainWindowHand
       assert.equal(await evaluate("Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').getAttribute('aria-pressed')"), "false");
       assert.equal(await evaluate("document.querySelector('[aria-label=\"G55 X\"]').value"), "100");
       assert.equal(await evaluate("document.querySelector('.plot-origin-setting input').checked"), false);
+      await evaluate(`${toolButton}.click()`);
+      await eventually(() => evaluate(`!!${toolDialog}`));
+      assert.equal(await evaluate(`${toolDialog}.querySelector('[name="diameter-2"]').value`), "63");
+      assert.equal(await evaluate(`${toolDialog}.querySelector('[name="stickout-2"]').value`), "42.5");
+      await evaluate(`${toolDialog}.querySelector('button[type=button]').click()`);
       await evaluate("document.querySelector('.outline-toggle').click(); document.querySelector('.backplot-readout-toggle').click(); Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').click()");
       await evaluate("document.querySelector('.document-tab[data-active=true] button:last-child').click()");
       await eventually(() => evaluate("Boolean(document.querySelector('.editor-prompt'))"));

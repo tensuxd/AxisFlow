@@ -71,6 +71,17 @@ pub struct Draft {
     cursor: usize,
     #[serde(default)]
     plot_offsets_mm: [Option<[f64; 3]>; 6],
+    #[serde(default)]
+    tool_dimensions: HashMap<u32, ToolDimensions>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolDimensions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diameter_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stickout_mm: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize)]

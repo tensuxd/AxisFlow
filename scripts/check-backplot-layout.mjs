@@ -1,6 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Text } from "@codemirror/state";
 import { emptyOffsets, endpointForLine, layoutPlot, lineAtSegment, playbackFrames, playbackPose, segmentsForLine, spreadByX, toolColors } from "../src/features/editor/plotLayout.ts";
+import { programTools, toolDimension } from "../src/features/editor/programTools.ts";
+import { themeMotionColors } from "../src/styles/themes.ts";
+
+test("reads tool names from a program header, change blocks and a plain tool list", () => {
+  const program = Text.of([
+    "(T01 N1 FREZA 63.0)",
+    "N5 T1 M6 (SECOND DESCRIPTION)",
+    "N30T2M06 (63 mm face mill)",
+    "T3 FREZA 12",
+    "; T4 DRILL 8",
+    "G0 X0 (SKIP T99)",
+    "T5",
+    "T6.5",
+  ]);
+  assert.deepEqual(programTools(program), [
+    { position: 1, name: "FREZA 63.0" },
+    { position: 2, name: "63 mm face mill" },
+    { position: 3, name: "FREZA 12" },
+    { position: 4, name: "DRILL 8" },
+    { position: 5, name: "" },
+  ]);
+  assert.equal(toolDimension("63,5"), 63.5);
+  assert.equal(toolDimension(" "), undefined);
+  assert.ok(Number.isNaN(toolDimension("-3")));
+});
 
 test("playback uses motion order and steps through a whole source frame across a rapid and cut", () => {
   const data = {
@@ -92,8 +118,10 @@ test("frame endpoint follows retract after drilling even with split motion batch
 
 test("tool colors are distinct and independent of movement order", () => {
   const cutRanges = program.cutRanges.map((range, index) => ({ ...range, tool: [10, 2, 10][index] }));
-  const colors = toolColors({ ...program, cutRanges });
+  const base = themeMotionColors("abyss").cut;
+  const colors = toolColors({ ...program, cutRanges }, base);
   assert.deepEqual(Array.from(colors.keys()), [2, 10]);
   assert.notEqual(colors.get(2), colors.get(10));
-  assert.deepEqual(colors, toolColors({ ...program, cutRanges: [...cutRanges].reverse() }));
+  assert.deepEqual(colors, toolColors({ ...program, cutRanges: [...cutRanges].reverse() }, base));
+  assert.notDeepEqual(colors, toolColors({ ...program, cutRanges }, themeMotionColors("monokai").cut));
 });

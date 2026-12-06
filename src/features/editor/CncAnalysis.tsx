@@ -1,14 +1,31 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Text } from "@codemirror/state";
-import { Box, ChevronDown, ChevronUp, Maximize, MoveHorizontal, RefreshCw, RotateCcw, Square, View, Zap } from "lucide-react";
+import { Box, ChevronDown, ChevronUp, Drill, Maximize, MoveHorizontal, RefreshCw, RotateCcw, Square, View, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ru } from "../../locales/ru";
+import { useLocale } from "../../locales/locale";
+import type { Messages } from "../../locales/ru";
+import type { MotionColors } from "../../styles/themes";
+import type { ProgramToolDimensions } from "./programTools";
+import { ToolSettings } from "./ToolSettings";
 import type { PlotSetup } from "./Backplot";
 import { BackplotPlayback } from "./BackplotPlayback";
 import type { WorkspaceLayout } from "./model";
-import { emptyOffsets, endpointForLine, layoutPlot, rapidColor, spreadByX, systems, systemsInPlot, toolColors, type DisplayOffsets, type PlotData, type Point } from "./plotLayout";
+import { emptyOffsets, endpointForLine, layoutPlot, spreadByX, systems, systemsInPlot, toolColors, type DisplayOffsets, type PlotData, type Point } from "./plotLayout";
 
 type Profile = "generic" | "haas" | "fanuc" | "sinumerikIso";
+
+function validationMessage(error: string, copy: Messages["cnc"]) {
+  switch (error) {
+    case "invalidLengths":
+    case "invalidAuxiliary":
+    case "invalidOffsets":
+    case "invalidDimensions":
+    case "invalidVariables":
+      return copy[error];
+    default:
+      return error;
+  }
+}
 interface Summary extends PlotData {
   status: "complete" | "partial" | "stopped" | "cancelled";
   rapid: number;
@@ -19,22 +36,19 @@ interface Summary extends PlotData {
   drawingIncomplete: boolean;
 }
 
-const copy = ru.cnc;
-const coordinate = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 4, useGrouping: false });
-
 function analysisOptions(profile: Profile, automaticPreview: boolean, programmedCoordinates: boolean, lengths: string, auxiliary: string, offsets: string) {
   const toolLengthsMm: Record<string, number> = {};
   for (const entry of (programmedCoordinates ? "" : lengths).trim().split(/\s+/).filter(Boolean)) {
     const match = /^(\d+)=([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))$/.exec(entry);
-    if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[1]) > 4294967295 || Number(match[1]) === 0) throw new Error(copy.invalidLengths);
+    if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[1]) > 4294967295 || Number(match[1]) === 0) throw new Error("invalidLengths");
     const key = String(Number(match[1]));
-    if (Object.hasOwn(toolLengthsMm, key)) throw new Error(copy.invalidLengths);
+    if (Object.hasOwn(toolLengthsMm, key)) throw new Error("invalidLengths");
     const value = Number(match[2].replace(",", "."));
-    if (!Number.isFinite(value)) throw new Error(copy.invalidLengths);
+    if (!Number.isFinite(value)) throw new Error("invalidLengths");
     toolLengthsMm[key] = value;
   }
   const auxiliaryMCodes = auxiliary.trim().split(/[\s,]+/).filter(Boolean).map((entry) => {
-    if (!/^\d+$/.test(entry) || Number(entry) > 65535 || [17, 97, 98, 99].includes(Number(entry))) throw new Error(copy.invalidAuxiliary);
+    if (!/^\d+$/.test(entry) || Number(entry) > 65535 || [17, 97, 98, 99].includes(Number(entry))) throw new Error("invalidAuxiliary");
     return Number(entry);
   });
   const workOffsetsMm: (number[] | null)[] = [automaticPreview ? null : [0, 0, 0], null, null, null, null, null];
@@ -43,10 +57,10 @@ function analysisOptions(profile: Profile, automaticPreview: boolean, programmed
     const [system, ...xyz] = row.split(/\s+/);
     const index = Number(system) - 54;
     if (!/^5[4-9]$/.test(system) || xyz.length !== 3 || used.has(index)
-      || xyz.some((value) => !/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(value))) throw new Error(copy.invalidOffsets);
+      || xyz.some((value) => !/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(value))) throw new Error("invalidOffsets");
     used.add(index);
     const point = xyz.map((value) => Number(value.replace(",", ".")));
-    if (!point.every(Number.isFinite)) throw new Error(copy.invalidOffsets);
+    if (!point.every(Number.isFinite)) throw new Error("invalidOffsets");
     workOffsetsMm[index] = point;
   }
   return { profile, automaticPreview, programmedCoordinates, toolLengthsMm, auxiliaryMCodes, workOffsetsMm };
@@ -61,7 +75,7 @@ function dimensions(raw: string, size: number, positive: boolean): number[] | un
   if (values.length !== size || values.some((value, index) =>
     !/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(fields[index])
       || !Number.isFinite(value) || Math.abs(value) > 1e9 || (positive && value <= 0)
-  )) throw new Error(copy.invalidDimensions);
+  )) throw new Error("invalidDimensions");
   return values;
 }
 
@@ -69,16 +83,17 @@ function macroOptions(raw: string): Record<string, number> {
   const variables: Record<string, number> = {};
   for (const entry of raw.trim().split(/\s+/).filter(Boolean)) {
     const match = /^#?(\d+)=([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))$/.exec(entry);
-    if (!match) throw new Error(copy.invalidVariables);
+    if (!match) throw new Error("invalidVariables");
     const key = Number(match[1]);
     const value = Number(match[2].replace(",", "."));
-    if (key === 0 || key > 4294967295 || !Number.isFinite(value) || Object.hasOwn(variables, key)) throw new Error(copy.invalidVariables);
+    if (key === 0 || key > 4294967295 || !Number.isFinite(value) || Object.hasOwn(variables, key)) throw new Error("invalidVariables");
     variables[key] = value;
   }
   return variables;
 }
 
-export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, onOffsetsChange, layout, onLayoutChange }: {
+export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, onOffsetsChange, layout, onLayoutChange, motionColors,
+  toolDimensions, onToolDimensionsChange }: {
   doc: Text;
   jump: (line: number, focus?: boolean) => void;
   currentLine?: number;
@@ -86,7 +101,14 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
   onOffsetsChange: (offsets: DisplayOffsets) => void;
   layout: WorkspaceLayout;
   onLayoutChange: (patch: Partial<WorkspaceLayout>) => void;
+  motionColors: MotionColors;
+  toolDimensions: ProgramToolDimensions;
+  onToolDimensionsChange: (value: ProgramToolDimensions) => void;
 }) {
+  const { text, locale } = useLocale();
+  const copy = text.cnc;
+  const coordinate = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 4, useGrouping: false }), [locale]);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [mode, setMode] = useState<"quick" | "advanced">("quick");
   const [profile, setProfile] = useState<Profile>("generic");
   const [result, setResult] = useState<{ doc: Text; summary: Summary; setup: PlotSetup }>();
@@ -106,13 +128,13 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
   const [retry, setRetry] = useState(0);
   const { showRapid, showOriginAxes, diagnosticsOpen, displayOffsetsOpen, machineDataOpen } = layout;
   const [offsetRevision, setOffsetRevision] = useState(0);
-  const [offsetError, setOffsetError] = useState("");
+  const [offsetError, setOffsetError] = useState(false);
   const request = useRef(0);
   const current = result?.doc === doc ? result : undefined;
   const summary = current?.summary;
   const issue = summary?.diagnostic;
   const plot = useMemo(() => summary && layoutPlot(summary, displayOffsets, showRapid), [summary, displayOffsets, showRapid]);
-  const colors = useMemo(() => summary ? toolColors(summary) : new Map<number | null, string>(), [summary]);
+  const colors = useMemo(() => summary ? toolColors(summary, motionColors.cut) : new Map<number | null, string>(), [summary, motionColors.cut]);
   const usedSystems = useMemo(() => summary ? systemsInPlot(summary) : [], [summary]);
   const lineIsVisible = plot && [plot.cutRanges, plot.rapidRanges].some((ranges) => ranges.some((range) => range.line === currentLine));
   const lineWasCalculated = summary && [summary.cutRanges, summary.rapidRanges].some((ranges) => ranges.some((range) => range.line === currentLine));
@@ -136,10 +158,10 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
     const value = Number(raw.replace(",", "."));
     if ((raw && !/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(raw)) || !Number.isFinite(value) || Math.abs(value) > 1e9) {
       input.value = String(displayOffsets[system - 54]?.[axis] ?? 0);
-      setOffsetError(copy.invalidDisplayOffset);
+      setOffsetError(true);
       return;
     }
-    setOffsetError("");
+    setOffsetError(false);
     input.value = String(value);
     if (value === (displayOffsets[system - 54]?.[axis] ?? 0)) return;
     onOffsetsChange(displayOffsets.map((offset, index) => {
@@ -151,7 +173,7 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
   }
 
   function replaceDisplayOffsets(offsets: DisplayOffsets) {
-    setOffsetError("");
+    setOffsetError(false);
     setOffsetRevision((revision) => revision + 1);
     onOffsetsChange(offsets);
   }
@@ -235,6 +257,7 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
         <button type="button" aria-pressed={view === "top"} onClick={() => setView("top")}><View size={16} aria-hidden="true" />{copy.top}</button>
         <button type="button" onClick={() => setReset((value) => value + 1)}><Maximize size={16} aria-hidden="true" />{copy.fit}</button>
         <button type="button" aria-pressed={showRapid} onClick={() => onLayoutChange({ showRapid: !showRapid })}><Zap size={16} aria-hidden="true" />G0</button>
+        <button type="button" aria-haspopup="dialog" onClick={() => setToolsOpen(true)}><Drill size={16} aria-hidden="true" />{text.toolSettings.title}</button>
         <label className="plot-origin-setting"><input type="checkbox" checked={showOriginAxes}
           onChange={(event) => onLayoutChange({ showOriginAxes: event.target.checked })} />{copy.originAxes}</label>
         {busy && mode === "advanced" && <button type="button" onClick={() => void cancel()}><Square size={16} aria-hidden="true" />{copy.cancel}</button>}
@@ -257,7 +280,7 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
             </div>
           ))}
         </div>
-        {offsetError && <p role="alert">{offsetError}</p>}
+        {offsetError && <p role="alert">{copy.invalidDisplayOffset}</p>}
         <div className="plot-offset-actions">
           <button type="button" disabled={!summary || usedSystems.length < 2} onClick={() => summary && replaceDisplayOffsets(spreadByX(summary))}><MoveHorizontal size={16} aria-hidden="true" />{copy.spreadX}</button>
           <button type="button" onClick={() => replaceDisplayOffsets(emptyOffsets)}><RotateCcw size={16} aria-hidden="true" />{copy.resetDisplayOffsets}</button>
@@ -287,7 +310,8 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
       </details>}
       <div className="backplot-content">
         {current && plot ? <BackplotPlayback data={plot} setup={current.setup} view={view} reset={reset}
-          currentLine={currentLine} onLine={jump} colors={colors} offsets={displayOffsets} showOriginAxes={showOriginAxes} />
+          currentLine={currentLine} onLine={jump} colors={colors} offsets={displayOffsets} showOriginAxes={showOriginAxes}
+          rapidColor={motionColors.rapid} cutColor={motionColors.cut} toolDimensions={toolDimensions} />
           : <div className="backplot-viewport"><span>{busy ? copy.running : doc.length ? copy.run : copy.noMotion}</span></div>}
       </div>
       {(summary || error) && (
@@ -302,14 +326,14 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
             {summary && (
               <div className="cnc-result" role="status">
                 <strong>{copy.status[summary.status]}</strong>
-                {currentLine !== undefined && <span className="backplot-frame">
-                  {ru.editorUi.line} {currentLine} · {lineIsVisible ? copy.framePosition
+                  {currentLine !== undefined && <span className="backplot-frame">
+                  {text.editorUi.line} {currentLine} · {lineIsVisible ? copy.framePosition
                     : lineWasCalculated ? copy.frameFiltered
                     : summary.status === "stopped" && issue && currentLine >= issue.line ? copy.frameNotCalculated : copy.frameNoMotion}
                   {frameEndpoint.length === 3 && ` · ${frameEndpoint.map((value, axis) => "XYZ"[axis] + " " + coordinate.format(value)).join("  ")} ${copy.mm}`}
                 </span>}
                 <div className="plot-key">
-                  {showRapid && summary.rapid > 0 && <span><i aria-hidden="true" style={{ backgroundColor: rapidColor }} />{copy.legend}</span>}
+                  {showRapid && summary.rapid > 0 && <span><i aria-hidden="true" style={{ backgroundColor: motionColors.rapid }} />{copy.legend}</span>}
                   {Array.from(colors, ([tool, color]) => (
                     <span key={tool ?? "unknown"}><i aria-hidden="true" style={{ backgroundColor: color }} />
                       {tool === null ? copy.unknownTool : `T${tool}`}
@@ -325,16 +349,18 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
                 <div id="backplot-diagnostics">
                   {notices.map((notice) => <p className="cnc-assumed-offsets" key={notice}>{notice}</p>)}
                   {issue && <button className="cnc-issue" type="button" onClick={() => jump(issue.line)}>
-                    {ru.editorUi.line} {issue.line} · {copy.diagnostics[issue.code] ?? copy.failed}
+                    {text.editorUi.line} {issue.line} · {Object.hasOwn(copy.diagnostics, issue.code)
+                      ? copy.diagnostics[issue.code as keyof typeof copy.diagnostics] : copy.failed}
                     {issue.detail && " · " + issue.detail}
                   </button>}
-                  {error && <p className="editor-error" role="alert">{copy.failed} · {error}</p>}
+                  {error && <p className="editor-error" role="alert">{copy.failed} · {validationMessage(error, copy)}</p>}
                 </div>
               </div>
             )}
           </div>
         </div>
       )}
+      {toolsOpen && <ToolSettings doc={doc} dimensions={toolDimensions} onSave={onToolDimensionsChange} onClose={() => setToolsOpen(false)} />}
     </section>
   );
 }

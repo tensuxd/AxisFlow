@@ -18,6 +18,51 @@ pub struct Settings {
     pub editor_font_size: u8,
     #[serde(default)]
     pub open_encoding: Option<Encoding>,
+    #[serde(default)]
+    language: Language,
+    #[serde(default)]
+    theme: Theme,
+    #[serde(default)]
+    motion_colors: Option<MotionColors>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct MotionColors {
+    g: String,
+    m: String,
+    rapid: String,
+    cut: String,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Language {
+    #[default]
+    Ru,
+    Uk,
+    En,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Theme {
+    #[default]
+    Graphite,
+    #[serde(rename = "dark-2026")]
+    Dark2026,
+    Abyss,
+    VisualStudioDark,
+    DarkModern,
+    DarkPlus,
+    KimbieDark,
+    Monokai,
+    MonokaiDimmed,
+    Red,
+    SolarizedDark,
+    TomorrowNightBlue,
+    LightModern,
+    LightPlus,
+    SolarizedLight,
 }
 
 fn default_editor_font_size() -> u8 {
@@ -32,6 +77,9 @@ impl Default for Settings {
             sidebar: true,
             editor_font_size: default_editor_font_size(),
             open_encoding: None,
+            language: Language::default(),
+            theme: Theme::default(),
+            motion_colors: None,
         }
     }
 }
@@ -127,6 +175,19 @@ impl Settings {
                 "Invalid editor font size",
             ));
         }
+        if let Some(colors) = &self.motion_colors {
+            for value in [&colors.g, &colors.m, &colors.rapid, &colors.cut] {
+                if value.len() != 7
+                    || !value.starts_with('#')
+                    || !value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Invalid motion color",
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -141,6 +202,8 @@ mod tests {
             serde_json::from_str(r#"{"version":1,"compact":true,"sidebar":false}"#).unwrap();
         assert_eq!(settings.editor_font_size, 14);
         assert_eq!(settings.open_encoding, None);
+        assert_eq!(settings.language, Language::Ru);
+        assert_eq!(settings.theme, Theme::Graphite);
         assert!(settings.compact);
         settings.validate().unwrap();
     }
@@ -155,6 +218,14 @@ mod tests {
             compact: true,
             sidebar: false,
             open_encoding: Some(Encoding::Windows1251),
+            language: Language::Uk,
+            theme: Theme::TomorrowNightBlue,
+            motion_colors: Some(MotionColors {
+                g: "#123456".into(),
+                m: "#654321".into(),
+                rapid: "#abcdef".into(),
+                cut: "#fedcba".into(),
+            }),
             ..Settings::default()
         };
         store.save(&settings).unwrap();

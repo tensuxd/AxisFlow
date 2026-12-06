@@ -1,0 +1,189 @@
+:root[data-theme="dark-2026"] {
+  --canvas: #19191b;
+  --panel: #202023;
+  --surface: #2b2b30;
+  --accent: #88b9ff;
+  --text: #e8e8eb;
+  --muted: #a9a9b2;
+  --border: #3a3a40;
+  --syntax-number: #aacba0;
+  --syntax-variable: #d2a8ff;
+  --syntax-block: #f7a7ca;
+}
+
+:root[data-theme="abyss"] {
+  --canvas: #000c18;
+  --panel: #081729;
+  --surface: #142842;
+  --accent: #7fb7ff;
+  --text: #d0ddf2;
+  --muted: #9eb3d0;
+  --border: #223957;
+  --syntax-number: #95d7d7;
+  --syntax-variable: #c1a9ed;
+  --syntax-block: #f9adcc;
+}
+
+:root[data-theme="visual-studio-dark"] {
+  --canvas: #1e1e1e;
+  --panel: #252526;
+  --surface: #333337;
+  --accent: #65acf0;
+  --text: #d4d4d4;
+  --muted: #a8a8a8;
+  --border: #414145;
+  --syntax-number: #b5cea8;
+  --syntax-variable: #c586c0;
+  --syntax-block: #f6a7c5;
+}
+
+:root[data-theme="dark-modern"] {
+  --canvas: #1f1f1f;
+  --panel: #181818;
+  --surface: #2b2b2b;
+  --accent: #6eb6ff;
+  --text: #e0e0e0;
+  --muted: #a5a5a5;
+  --border: #3e3e3e;
+  --syntax-number: #b5cea8;
+  --syntax-variable: #c586c0;
+  --syntax-block: #f6a7c5;
+}
+
+:root[data-theme="dark-plus"] {
+  --canvas: #1e1e1e;
+  --panel: #252526;
+  --surface: #333333;
+  --accent: #4ec9b0;
+  --text: #d4d4d4;
+  --muted: #a8a8a8;
+  --border: #414141;
+  --syntax-number: #b5cea8;
+  --syntax-variable: #c586c0;
+  --syntax-block: #f6a7c5;
+}
+
+:root[data-theme="kimbie-dark"] {
+  --canvas: #221a0f;
+  --panel: #2c2116;
+  --surface: #3d2c1d;
+  --accent: #9ccead;
+  --text: #e8d0b4;
+  --muted: #baa18a;
+  --border: #58412d;
+  --syntax-number: #f0b77c;
+  --syntax-variable: #cfa5cb;
+  --syntax-block: #f4a6a8;
+}
+
+:root[data-theme="monokai"] {
+  --canvas: #272822;
+  --panel: #20211d;
+  --surface: #383830;
+  --accent: #a6e22e;
+  --text: #f8f8f2;
+  --muted: #b6b5a8;
+  --border: #4b4c43;
+  --syntax-number: #ae81ff;
+  --syntax-variable: #66d9ef;
+  --syntax-block: #ff86b1;
+}
+
+:root[data-theme="monokai-dimmed"] {
+  --canvas: #1e1f1c;
+  --panel: #252622;
+  --surface: #33342e;
+  --accent: #9ecb75;
+  --text: #e0e0d9;
+  --muted: #a8aaa0;
+  --border: #45463e;
+  --syntax-number: #bea0d1;
+  --syntax-variable: #83c5cc;
+  --syntax-block: #f3a6bd;
+}
+
+:root[data-theme="red"] {
+  --canvas: #390b0c;
+  --panel: #290707;
+  --surface: #541516;
+  --accent: #ffacad;
+  --text: #fce4e4;
+  --muted: #e6a9ac;
+  --border: #793133;
+  --syntax-number: #ffba80;
+  --syntax-variable: #d4b2f4;
+  --syntax-block: #ffa4d0;
+}
+
+:root[data-theme="solarized-dark"] {
+  --canvas: #002b36;
+  --panel: #073642;
+  --surface: #124551;
+  --accent: #55c5c0;
+  --text: #e2e6d8;
+  --muted: #a4b8b8;
+  --border: #2c5158;
+  --syntax-number: #9bc1ee;
+  --syntax-variable: #b9abf2;
+  --syntax-block: #f59abd;
+}
+
+:root[data-theme="tomorrow-night-blue"] {
+  --canvas: #002451;
+  --panel: #001e43;
+  --surface: #14365d;
+  --accent: #99ffff;
+  --text: #f2f6ff;
+  --muted: #b0c8e8;
+  --border: #345a84;
+  --syntax-number: #ffc58f;
+  --syntax-variable: #ebafff;
+  --syntax-block: #ffa5c5;
+}
+
+:root[data-theme="light-modern"] {
+  --canvas: #ffffff;
+  --panel: #f8f8f8;
+  --surface: #e9edf4;
+  --accent: #0059a8;
+  --text: #222222;
+  --muted: #505968;
+  --border: #c8ced7;
+  --syntax-number: #176329;
+  --syntax-variable: #782590;
+  --syntax-block: #a01851;
+}
+
+:root[data-theme="light-plus"] {
+  --canvas: #ffffff;
+  --panel: #f3f3f3;
+  --surface: #e7edf5;
+  --accent: #0046a5;
+  --text: #1f1f1f;
+  --muted: #53575f;
+  --border: #c8ccd1;
+  --syntax-number: #15633f;
+  --syntax-variable: #782590;
+  --syntax-block: #a01851;
+}
+
+:root[data-theme="solarized-light"] {
+  --canvas: #fdf6e3;
+  --panel: #eee8d5;
+  --surface: #e4dac3;
+  --accent: #006c6a;
+  --text: #233c44;
+  --muted: #4d6166;
+  --border: #b8b29f;
+  --syntax-number: #155c91;
+  --syntax-variable: #563b99;
+  --syntax-block: #9f1e57;
+}
+:root:is([data-theme="light-modern"], [data-theme="light-plus"], [data-theme="solarized-light"]) {
+  color-scheme: light;
+  --warning: #805200;
+  --error: #a31e24;
+  --plot-canvas: #222c38;
+  --plot-overlay: #2c3847;
+  --plot-muted: #c2cdda;
+}
