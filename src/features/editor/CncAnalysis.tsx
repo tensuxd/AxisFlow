@@ -3,7 +3,8 @@ import type { Text } from "@codemirror/state";
 import { Box, ChevronDown, ChevronUp, Maximize, MoveHorizontal, RefreshCw, RotateCcw, Square, View, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ru } from "../../locales/ru";
-import { Backplot, type PlotSetup } from "./Backplot";
+import type { PlotSetup } from "./Backplot";
+import { BackplotPlayback } from "./BackplotPlayback";
 import type { WorkspaceLayout } from "./model";
 import { emptyOffsets, endpointForLine, layoutPlot, rapidColor, spreadByX, systems, systemsInPlot, toolColors, type DisplayOffsets, type PlotData, type Point } from "./plotLayout";
 
@@ -79,7 +80,7 @@ function macroOptions(raw: string): Record<string, number> {
 
 export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, onOffsetsChange, layout, onLayoutChange }: {
   doc: Text;
-  jump: (line: number) => void;
+  jump: (line: number, focus?: boolean) => void;
   currentLine?: number;
   offsets: DisplayOffsets;
   onOffsetsChange: (offsets: DisplayOffsets) => void;
@@ -103,7 +104,7 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
   const [view, setView] = useState<"iso" | "top">("iso");
   const [reset, setReset] = useState(0);
   const [retry, setRetry] = useState(0);
-  const { showRapid, diagnosticsOpen, displayOffsetsOpen, machineDataOpen } = layout;
+  const { showRapid, showOriginAxes, diagnosticsOpen, displayOffsetsOpen, machineDataOpen } = layout;
   const [offsetRevision, setOffsetRevision] = useState(0);
   const [offsetError, setOffsetError] = useState("");
   const request = useRef(0);
@@ -234,6 +235,8 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
         <button type="button" aria-pressed={view === "top"} onClick={() => setView("top")}><View size={16} aria-hidden="true" />{copy.top}</button>
         <button type="button" onClick={() => setReset((value) => value + 1)}><Maximize size={16} aria-hidden="true" />{copy.fit}</button>
         <button type="button" aria-pressed={showRapid} onClick={() => onLayoutChange({ showRapid: !showRapid })}><Zap size={16} aria-hidden="true" />G0</button>
+        <label className="plot-origin-setting"><input type="checkbox" checked={showOriginAxes}
+          onChange={(event) => onLayoutChange({ showOriginAxes: event.target.checked })} />{copy.originAxes}</label>
         {busy && mode === "advanced" && <button type="button" onClick={() => void cancel()}><Square size={16} aria-hidden="true" />{copy.cancel}</button>}
       </div>
       <details className="plot-offsets" open={displayOffsetsOpen} onToggle={(event) => onLayoutChange({ displayOffsetsOpen: event.currentTarget.open })}>
@@ -283,7 +286,8 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
         </div>
       </details>}
       <div className="backplot-content">
-        {current && plot ? <Backplot data={plot} setup={current.setup} view={view} reset={reset} currentLine={currentLine} onLine={jump} colors={colors} />
+        {current && plot ? <BackplotPlayback data={plot} setup={current.setup} view={view} reset={reset}
+          currentLine={currentLine} onLine={jump} colors={colors} offsets={displayOffsets} showOriginAxes={showOriginAxes} />
           : <div className="backplot-viewport"><span>{busy ? copy.running : doc.length ? copy.run : copy.noMotion}</span></div>}
       </div>
       {(summary || error) && (

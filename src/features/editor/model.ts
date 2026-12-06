@@ -14,12 +14,13 @@ export interface WorkspaceLayout {
   editorShare: number;
   diagnosticsOpen: boolean;
   showRapid: boolean;
+  showOriginAxes: boolean;
   displayOffsetsOpen: boolean;
   machineDataOpen: boolean;
 }
 export const defaultLayout: WorkspaceLayout = {
   outlineCollapsed: false, backplotOpen: true, editorShare: 58, diagnosticsOpen: true,
-  showRapid: true, displayOffsetsOpen: false, machineDataOpen: false,
+  showRapid: true, showOriginAxes: true, displayOffsetsOpen: false, machineDataOpen: false,
 };
 export interface Session { activeId: string | null; drafts: Draft[]; workspaceLayout?: WorkspaceLayout }
 

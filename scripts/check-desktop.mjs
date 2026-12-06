@@ -101,7 +101,7 @@ async function diagnostics({ evaluate, eventually }) {
   assert.match(firstTick, /\d{2}\.\d{2}\.\d{4}.*\d{2}:\d{2}:\d{2}/);
   await eventually(() => evaluate(`${clock}?.textContent !== ${JSON.stringify(firstTick)}`));
   await evaluate("document.querySelectorAll('nav button')[1].click()");
-  await eventually(() => evaluate("document.querySelectorAll('input[type=checkbox]').length === 2"));
+  await eventually(() => evaluate("document.querySelectorAll('.settings-panel input[type=checkbox]').length === 2"));
   assert.ok(await evaluate("Boolean(document.querySelector('fieldset select[name=openEncoding]')) && !document.querySelector('.editor-actions select[name=openEncoding]')"));
   await evaluate("document.querySelectorAll('nav button')[2].click()");
   return eventually(() => evaluate(
@@ -164,17 +164,26 @@ if (!editorSmoke) {
       await eventually(() => evaluate("document.querySelector('.outline')?.textContent.includes('O1000')"));
       await eventually(() => evaluate("document.querySelector('.cnc-result')?.textContent.includes('Z 100')"));
       await eventually(() => evaluate("document.querySelector('.backplot-viewport canvas')?.width > 1"));
+      assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.cm-content .gcode-block-number, .outline .gcode-block-number'), node => node.textContent)"), ["N10", "N10"]);
+      assert.equal(await evaluate("document.querySelector('.backplot-viewport').hasAttribute('data-traced-segments')"), false);
+      const cornerAxes = "document.querySelector('.backplot-orientation')";
+      assert.equal(await evaluate(`${cornerAxes}.textContent`), "XYZ");
+      await evaluate("const origin = document.querySelector('.plot-origin-setting input'); if (origin.checked) origin.click()");
+      await eventually(() => evaluate(`document.querySelector('.backplot-viewport').dataset.originAxes === 'false' && !!${cornerAxes}`));
+      await evaluate("document.querySelector('.plot-origin-setting input').click()");
       const legend = await evaluate("Array.from(document.querySelectorAll('.plot-key span'), (item) => [item.textContent.trim(), item.querySelector('i').style.backgroundColor])");
       assert.notEqual(legend.find(([label]) => label === "T2")[1], legend.find(([label]) => label === "T3")[1]);
-      const [splitX, splitY, plotWidth] = await evaluate(`(() => {
-        const divider = document.querySelector('.pane-resizer').getBoundingClientRect();
+      const [splitX, splitY, plotWidth, share] = await evaluate(`(() => {
+        const separator = document.querySelector('.pane-resizer');
+        const divider = separator.getBoundingClientRect();
         return [divider.left + divider.width / 2, divider.top + divider.height / 2,
-          document.querySelector('#backplot-pane').getBoundingClientRect().width];
+          document.querySelector('#backplot-pane').getBoundingClientRect().width, Number(separator.getAttribute('aria-valuenow'))];
       })()`);
+      const draggedX = splitX + (share < 40 ? 80 : -80);
       await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x: splitX, y: splitY });
-      await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", buttons: 1, x: splitX - 80, y: splitY });
-      await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: splitX - 80, y: splitY });
-      await eventually(() => evaluate(`document.querySelector('#backplot-pane').getBoundingClientRect().width > ${plotWidth + 40}`));
+      await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", buttons: 1, x: draggedX, y: splitY });
+      await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: draggedX, y: splitY });
+      await eventually(() => evaluate(`Math.abs(document.querySelector('#backplot-pane').getBoundingClientRect().width - ${plotWidth}) > 40`));
       await evaluate("document.querySelector('.backplot-readout-toggle').click()");
       assert.equal(await evaluate("document.querySelector('#backplot-readout').hidden"), true);
       assert.equal(await evaluate("document.querySelector('.cnc-result').getClientRects().length"), 0);
@@ -182,6 +191,29 @@ if (!editorSmoke) {
       await evaluate("document.querySelector('.backplot-readout-toggle').click()");
       assert.equal(await evaluate("document.querySelector('#backplot-readout').hidden"), false);
       assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /Z 100/);
+      const playbackButton = (label) => `document.querySelector('.backplot-playback button[aria-label="${label}"]')`;
+      const timeline = "document.querySelector('.backplot-playback input[type=range]')";
+      await evaluate(`${timeline}.focus()`);
+      const timelineEnd = { key: "End", code: "End", windowsVirtualKeyCode: 35 };
+      await command("Input.dispatchKeyEvent", { type: "rawKeyDown", ...timelineEnd });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", ...timelineEnd });
+      await eventually(() => evaluate("document.querySelector('.playback-position')?.textContent.includes('Строка 7 · T3 · X 12')"));
+      await eventually(() => evaluate("document.querySelector('.cm-activeLine')?.textContent.includes('G1 X12')"));
+      await evaluate(`${playbackButton("Предыдущий кадр")}.click()`);
+      await eventually(() => evaluate("document.querySelector('.playback-position')?.textContent.includes('Строка 5 · T2 · X 8')"));
+      assert.ok(await evaluate("const p = document.querySelector('.backplot-viewport'); Number(p.dataset.tracedSegments) < Number(p.dataset.segments)"));
+      await eventually(() => evaluate("document.querySelector('.cm-activeLine')?.textContent.includes('G1 X8')"));
+      await evaluate(`${playbackButton("Предыдущий кадр")}.click()`);
+      await eventually(() => evaluate("document.querySelector('.playback-position')?.textContent.includes('Строка 4 · T2')"));
+      await evaluate(`${playbackButton("Следующий кадр")}.click()`);
+      await eventually(() => evaluate("document.querySelector('.playback-position')?.textContent.includes('Строка 5 · T2')"));
+      await evaluate("const speed = document.querySelector('.backplot-playback select'); speed.value = '0.25'; speed.dispatchEvent(new Event('change', { bubbles: true }))");
+      const pausedPosition = await evaluate(`${timeline}.valueAsNumber`);
+      await evaluate(`const play = ${playbackButton("Воспроизвести")}; play.focus(); play.click()`);
+      await eventually(() => evaluate(`document.activeElement === ${playbackButton("Пауза")} && ${timeline}.valueAsNumber > ${pausedPosition}`));
+      await evaluate(`${playbackButton("Пауза")}.click()`);
+      await evaluate(`${playbackButton("Показать всю траекторию")}.click()`);
+      await eventually(() => evaluate("!document.querySelector('.backplot-viewport').hasAttribute('data-traced-segments')"));
       assert.ok(await evaluate("Array.from(document.querySelectorAll('.editor-workspace > .editor-actions > button, .backplot-toolbar > button, .plot-offset-actions > button')).every((button) => button.querySelector('svg[aria-hidden=true]'))"));
       await evaluate("const mode = document.querySelector('.backplot-toolbar select'); mode.value = 'advanced'; mode.dispatchEvent(new Event('change', { bubbles: true }))");
       await evaluate("document.querySelector('.cnc-options').open = true; document.querySelector('[name=automaticPreview]').click()");
@@ -216,6 +248,9 @@ if (!editorSmoke) {
       assert.equal(await evaluate("Array.from(document.querySelectorAll('.cm-search input[type=checkbox]')).filter((input) => input.getBoundingClientRect().width >= 17 && input.getBoundingClientRect().height >= 17).length"), 3);
       await evaluate("document.querySelector('.cm-search button[name=close]').click()");
       await evaluate("document.querySelector('.cm-content').focus()");
+      const home = { key: "Home", code: "Home", modifiers: 2, windowsVirtualKeyCode: 36 };
+      await command("Input.dispatchKeyEvent", { type: "rawKeyDown", ...home });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", ...home });
       await command("Input.insertText", { text: "(Edit) " });
       await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('(Edit)')"));
       await clickAction(2);
@@ -231,12 +266,13 @@ if (!editorSmoke) {
       assert.match(await evaluate("document.querySelector('#backplot-diagnostics').textContent"), /Быстрые переходы/);
       assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /X 7/);
       await evaluate("document.querySelector('.cm-content').focus()");
-      const home = { key: "Home", code: "Home", modifiers: 2, windowsVirtualKeyCode: 36 };
       await command("Input.dispatchKeyEvent", { type: "rawKeyDown", ...home });
       await command("Input.dispatchKeyEvent", { type: "keyUp", ...home });
       await eventually(() => evaluate("document.querySelector('.editor-status').textContent.includes('Строка 1,')"));
       assert.match(await evaluate("document.querySelector('.backplot-frame').textContent"), /Строка 1.*X 2/);
+      const beforeOrientation = await evaluate(`${cornerAxes}.innerHTML`);
       await evaluate("Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'Сверху').click()");
+      await eventually(() => evaluate(`${cornerAxes}.innerHTML !== ${JSON.stringify(beforeOrientation)}`));
       const [x, y] = await evaluate(`(() => {
         const canvas = document.querySelector('.backplot-viewport canvas');
         canvas.scrollIntoView({ block: 'nearest' });
@@ -294,6 +330,7 @@ if (!editorSmoke) {
       await eventually(() => evaluate("Boolean(document.querySelector('.backplot-readout-toggle'))"));
       await evaluate("document.querySelector('.outline-toggle').click(); document.querySelector('.backplot-readout-toggle').click()");
       assert.equal(await evaluate("document.querySelector('.outline[data-collapsed=true] h2').textContent"), "Структура программы");
+      await evaluate("document.querySelector('.plot-origin-setting input').click()");
       await evaluate("Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').click()");
       savedEditorShare = await evaluate("document.querySelector('.pane-resizer').getAttribute('aria-valuenow')");
       await clickAction(6);
@@ -329,6 +366,7 @@ if (-not [SmokeWindow]::SetWindowPos((Get-Process -Id ${app.pid}).MainWindowHand
       assert.equal(await evaluate("document.querySelector('.pane-resizer').getAttribute('aria-valuenow')"), savedEditorShare);
       assert.equal(await evaluate("Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').getAttribute('aria-pressed')"), "false");
       assert.equal(await evaluate("document.querySelector('[aria-label=\"G55 X\"]').value"), "100");
+      assert.equal(await evaluate("document.querySelector('.plot-origin-setting input').checked"), false);
       await evaluate("document.querySelector('.outline-toggle').click(); document.querySelector('.backplot-readout-toggle').click(); Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').click()");
       await evaluate("document.querySelector('.document-tab[data-active=true] button:last-child').click()");
       await eventually(() => evaluate("Boolean(document.querySelector('.editor-prompt'))"));

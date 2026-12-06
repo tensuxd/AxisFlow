@@ -1,17 +1,17 @@
 import { useEffect, useRef } from "react";
 import {
   Box3, BoxGeometry, BufferGeometry, Color, CylinderGeometry, EdgesGeometry, Float32BufferAttribute,
-  LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, OrthographicCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
+  LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, OrthographicCamera, Quaternion, Raycaster, Scene, Vector2, Vector3, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { ru } from "../../locales/ru";
-import { endpointForLine, lineAtSegment, rapidColor, segmentsForLine, unknownToolColor, type PlotData, type PlotRange, type Point } from "./plotLayout";
+import { endpointForLine, lineAtSegment, rapidColor, segmentsForLine, unknownToolColor, type PlaybackTrace, type PlotData, type PlotRange, type Point } from "./plotLayout";
 export interface PlotSetup {
   stock?: Point;
   tool?: [number, number];
 }
 
-interface PlotProps {
+export interface PlotProps {
   data: PlotData;
   setup: PlotSetup;
   view: "iso" | "top";
@@ -19,6 +19,22 @@ interface PlotProps {
   currentLine?: number;
   onLine: (line: number) => void;
   colors: Map<number | null, string>;
+  playback?: { display: Point; trace: PlaybackTrace };
+  showOriginAxes: boolean;
+}
+
+const axisColors = ["#f2797a", "#98c778", "#83aafd"];
+
+function orientAxes(svg: SVGSVGElement | null, project: (axis: number) => [number, number]) {
+  svg?.querySelectorAll("g").forEach((group, axis) => {
+    const [x, y] = project(axis);
+    const line = group.querySelector("line")!;
+    const label = group.querySelector("text")!;
+    line.setAttribute("x2", String(36 + x * 20));
+    line.setAttribute("y2", String(36 + y * 20));
+    label.setAttribute("x", String(36 + x * 28));
+    label.setAttribute("y", String(36 + y * 28));
+  });
 }
 
 function includePoints(bounds: Box3, coordinates: number[]) {
@@ -28,17 +44,20 @@ function includePoints(bounds: Box3, coordinates: number[]) {
   }
 }
 
-export function Backplot({ data, setup, view, reset, currentLine, onLine, colors }: PlotProps) {
+export function Backplot({ data, setup, view, reset, currentLine, onLine, colors, playback, showOriginAxes }: PlotProps) {
   const host = useRef<HTMLDivElement>(null);
+  const orientation = useRef<SVGSVGElement>(null);
   const selected = useRef(currentLine);
   const pickLine = useRef(onLine);
+  const state = useRef({ playback, showOriginAxes });
   const refreshSelection = useRef<() => void>(undefined);
 
   useEffect(() => { pickLine.current = onLine; }, [onLine]);
   useEffect(() => {
     selected.current = currentLine;
+    state.current = { playback, showOriginAxes };
     refreshSelection.current?.();
-  }, [currentLine]);
+  }, [currentLine, playback, showOriginAxes]);
 
   useEffect(() => {
     const element = host.current;
@@ -59,8 +78,12 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
     try {
       renderer = new WebGLRenderer({ antialias: true, alpha: true });
     } catch {
+      orientAxes(orientation.current, (axis) => view === "top"
+        ? [[1, 0], [0, -1], [0, 0]][axis] as [number, number]
+        : [[0.7, -0.45], [-0.7, -0.45], [0, -1]][axis] as [number, number]);
       return drawFallback(element, data, setup, center, span, view, colors,
-        () => selected.current, (line) => pickLine.current(line), (refresh) => { refreshSelection.current = refresh; });
+        () => selected.current, () => state.current, (line) => pickLine.current(line),
+        (refresh) => { refreshSelection.current = refresh; });
     }
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.domElement.setAttribute("aria-label", ru.cnc.viewport);
@@ -109,10 +132,11 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
     highlight.renderOrder = 2;
     highlight.frustumCulled = false;
     scene.add(highlight);
+    const partial = lines([0, 0, 0, 0, 0, 0], unknownToolColor);
+    partial.frustumCulled = false;
     const axes = Math.max(0.15, span * 0.07);
-    lines([0, 0, 0, axes, 0, 0], "#f2797a");
-    lines([0, 0, 0, 0, axes, 0], "#98c778");
-    lines([0, 0, 0, 0, 0, axes], "#83aafd");
+    const originAxes = axisColors.map((color, axis) =>
+      lines([0, 0, 0, axis === 0 ? axes : 0, axis === 1 ? axes : 0, axis === 2 ? axes : 0], color));
 
     if (stock) {
       const box = new BoxGeometry(...stock);
@@ -138,14 +162,46 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
       tool.position.fromArray(values, values.length - 3).sub(center);
       tool.position.z += height / 2;
     }
-    positionTool(endpointForLine(data, selected.current));
-
     const render = () => renderer.render(scene, camera);
+    let highlightedLine = selected.current;
+    const updateScene = () => {
+      const { playback, showOriginAxes } = state.current;
+      const trace = playback?.trace;
+      rapid.geometry.setDrawRange(0, trace ? trace.rapidCount * 2 : Infinity);
+      cut.geometry.setDrawRange(0, trace ? trace.cutCount * 2 : Infinity);
+      highlight.visible = !trace;
+      for (const axis of originAxes) axis.visible = showOriginAxes;
+      const leg = trace?.partial;
+      partial.visible = Boolean(leg);
+      if (leg && playback) {
+        const attribute = partial.geometry.getAttribute("position");
+        const [x, y, z] = leg.from;
+        const [px, py, pz] = playback.display;
+        attribute.setXYZ(0, x - center.x, y - center.y, z - center.z);
+        attribute.setXYZ(1, px - center.x, py - center.y, pz - center.z);
+        attribute.needsUpdate = true;
+        partial.material.color.set(leg.rapid ? rapidColor : colors.get(leg.tool) ?? unknownToolColor);
+      }
+      if (!trace && highlightedLine !== selected.current) {
+        highlightedLine = selected.current;
+        highlight.geometry.dispose();
+        highlight.geometry = geometryFor(segmentsForLine(data, highlightedLine));
+      }
+      positionTool(playback?.display ?? endpointForLine(data, selected.current));
+    };
     refreshSelection.current = () => {
-      const values = segmentsForLine(data, selected.current);
-      highlight.geometry.dispose();
-      highlight.geometry = geometryFor(values);
-      positionTool(endpointForLine(data, selected.current));
+      updateScene();
+      render();
+    };
+    updateScene();
+    const inverse = new Quaternion();
+    const direction = new Vector3();
+    const renderView = () => {
+      inverse.copy(camera.quaternion).invert();
+      orientAxes(orientation.current, (axis) => {
+        direction.set(axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, axis === 2 ? 1 : 0).applyQuaternion(inverse);
+        return [direction.x, -direction.y];
+      });
       render();
     };
     const raycaster = new Raycaster();
@@ -181,11 +237,11 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
       camera.bottom = -camera.top;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
-      render();
+      renderView();
     };
     const observer = new ResizeObserver(resize);
     observer.observe(element);
-    controls.addEventListener("change", render);
+    controls.addEventListener("change", renderView);
     resize();
 
     return () => {
@@ -207,13 +263,25 @@ export function Backplot({ data, setup, view, reset, currentLine, onLine, colors
   }, [data, setup, view, reset, colors]);
 
   const segmentCount = (data.rapidSegments.length + data.cutSegments.length) / 6;
-  return <div className="backplot-viewport" data-segments={segmentCount} ref={host}>
+  const trace = playback?.trace;
+  return <div className="backplot-viewport" data-segments={segmentCount}
+    data-traced-segments={trace ? trace.rapidCount + trace.cutCount : undefined}
+    data-origin-axes={showOriginAxes} ref={host}>
     {!segmentCount && <span>{ru.cnc.noMotion}</span>}
+    {segmentCount > 0 && <svg className="backplot-orientation" ref={orientation} viewBox="0 0 72 72"
+      role="img" aria-label={ru.cnc.orientationAxes}>
+      <circle cx="36" cy="36" r="34" className="orientation-background" />
+      {axisColors.map((color, index) => <g key={color} fill={color}>
+        <line x1="36" y1="36" stroke={color} strokeWidth="2" />
+        <text textAnchor="middle" dominantBaseline="central">{"XYZ"[index]}</text>
+      </g>)}
+    </svg>}
   </div>;
 }
 
 function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup, center: Vector3, span: number, view: PlotProps["view"], colors: Map<number | null, string>,
-  selected: () => number | undefined, pick: (line: number) => void, installRefresh: (refresh?: () => void) => void) {
+  selected: () => number | undefined, getState: () => Pick<PlotProps, "playback" | "showOriginAxes">,
+  pick: (line: number) => void, installRefresh: (refresh?: () => void) => void) {
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-label", ru.cnc.viewport);
   element.append(canvas);
@@ -236,6 +304,8 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
         : [canvas.width / 2 + (x - y) * scale * 0.7, canvas.height / 2 - (z + (x + y) * 0.45) * scale];
   };
   const resize = () => {
+    const { playback, showOriginAxes } = getState();
+    const trace = playback?.trace;
     canvas.width = Math.max(1, element.clientWidth);
     canvas.height = Math.max(1, element.clientHeight);
     const scale = Math.min(canvas.width, canvas.height) * 0.73 / span;
@@ -267,20 +337,38 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
     }
     context.beginPath();
     context.strokeStyle = rapidColor;
-    append(data.rapidSegments, 0, data.rapidSegments.length);
+    append(data.rapidSegments, 0, trace ? trace.rapidCount * 6 : data.rapidSegments.length);
     context.stroke();
     for (const [tool, ranges] of cutByTool) {
       context.beginPath();
       context.strokeStyle = colors.get(tool) ?? unknownToolColor;
-      for (const range of ranges) append(data.cutSegments, range.start * 6, (range.start + range.count) * 6);
+      for (const range of ranges) append(data.cutSegments, range.start * 6,
+        Math.min(range.start + range.count, trace?.cutCount ?? Infinity) * 6);
       context.stroke();
     }
-    const highlighted = segmentsForLine(data, selected());
-    context.beginPath();
-    context.strokeStyle = "#f0f6ff";
-    append(highlighted, 0, highlighted.length);
-    context.stroke();
-    const tip = endpointForLine(data, selected());
+    if (trace?.partial && playback) {
+      const { from, rapid, tool } = trace.partial;
+      context.beginPath();
+      context.strokeStyle = rapid ? rapidColor : colors.get(tool) ?? unknownToolColor;
+      append([...from, ...playback.display], 0, 6);
+      context.stroke();
+    }
+    if (!trace) {
+      const highlighted = segmentsForLine(data, selected());
+      context.beginPath();
+      context.strokeStyle = "#f0f6ff";
+      append(highlighted, 0, highlighted.length);
+      context.stroke();
+    }
+    if (showOriginAxes) axisColors.forEach((color, axis) => {
+      const endpoint = [0, 0, 0];
+      endpoint[axis] = Math.max(0.15, span * 0.07);
+      context.beginPath();
+      context.strokeStyle = color;
+      append([0, 0, 0, ...endpoint], 0, 6);
+      context.stroke();
+    });
+    const tip = playback?.display ?? endpointForLine(data, selected());
     if (tip.length === 3) {
       context.beginPath();
       context.strokeStyle = "#c7d8ea";
@@ -302,8 +390,10 @@ function drawFallback(element: HTMLDivElement, data: PlotData, setup: PlotSetup,
     const y = (event.clientY - rect.top) * canvas.height / rect.height;
     let closest = 25;
     let selectedLine: number | undefined;
-    for (const [values, ranges] of [[data.rapidSegments, data.rapidRanges], [data.cutSegments, data.cutRanges]] as const) {
-      for (let index = 0; index < values.length; index += 6) {
+    const trace = getState().playback?.trace;
+    for (const [values, ranges, count] of [[data.rapidSegments, data.rapidRanges, trace?.rapidCount],
+      [data.cutSegments, data.cutRanges, trace?.cutCount]] as const) {
+      for (let index = 0, end = count === undefined ? values.length : count * 6; index < end; index += 6) {
         const [ax, ay] = project(values, index);
         const [bx, by] = project(values, index + 3);
         const dx = bx - ax;

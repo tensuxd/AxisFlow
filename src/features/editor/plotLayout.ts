@@ -27,6 +27,95 @@ export const rapidColor = "#e8ae5c";
 export const unknownToolColor = "#aebbc9";
 const toolPalette = ["#64e5ce", "#9aafff", "#ff8fb8", "#b6dd75", "#c5a2ff", "#74caec", "#ffa087", "#e6a9dc"];
 
+interface PlaybackSegment {
+  values: number[];
+  index: number;
+  end: number;
+  offset: Point;
+  tool: number | null;
+  rapid: boolean;
+  otherCount: number;
+}
+
+export interface PlaybackTrace {
+  rapidCount: number;
+  cutCount: number;
+  partial?: { from: Point; rapid: boolean; tool: number | null };
+}
+
+interface PlaybackFrame {
+  line: number;
+  segments: PlaybackSegment[];
+  length: number;
+}
+
+export function playbackFrames(data: PlotData, offsets: DisplayOffsets): PlaybackFrame[] {
+  const ordered = [
+    ...data.rapidRanges.map((range) => ({ range, values: data.rapidSegments })),
+    ...data.cutRanges.map((range) => ({ range, values: data.cutSegments })),
+  ].sort((a, b) => a.range.order - b.range.order);
+  const frames: PlaybackFrame[] = [];
+  let rapidCount = 0;
+  let cutCount = 0;
+  for (const { range, values } of ordered) {
+    if (range.count === 0) continue;
+    let frame = frames.at(-1);
+    if (!frame || frame.line !== range.line) {
+      frame = { line: range.line, length: 0, segments: [] };
+      frames.push(frame);
+    }
+    const offset = offsetFor(offsets, range.workSystem);
+    const rapid = values === data.rapidSegments;
+    for (let segment = range.start; segment < range.start + range.count; segment++) {
+      const index = segment * 6;
+      frame.length += Math.hypot(
+        values[index + 3] - values[index],
+        values[index + 4] - values[index + 1],
+        values[index + 5] - values[index + 2],
+      );
+      frame.segments.push({
+        values, index, end: frame.length, offset, tool: range.tool,
+        rapid, otherCount: rapid ? cutCount : rapidCount,
+      });
+      if (rapid) rapidCount++;
+      else cutCount++;
+    }
+  }
+  return frames;
+}
+
+export function playbackPose(frames: PlaybackFrame[], position: number) {
+  const frameIndex = Math.max(0, Math.ceil(position) - 1);
+  const frame = frames[frameIndex];
+  if (!frame) return undefined;
+  const progress = position - frameIndex;
+  const distance = frame.length * progress;
+  let low = 0;
+  let high = frame.segments.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (frame.segments[middle].end < distance) low = middle + 1;
+    else high = middle;
+  }
+  if (progress === 1) low = frame.segments.length - 1;
+  const { values, index, end, offset, tool, rapid, otherCount } = frame.segments[low];
+  const start = frame.segments[low - 1]?.end ?? 0;
+  const ratio = progress === 1 ? 1 : end > start ? (distance - start) / (end - start) : 0;
+  const display: Point = [0, 1, 2].map((axis) =>
+    values[index + axis] + (values[index + axis + 3] - values[index + axis]) * ratio,
+  ) as Point;
+  const point: Point = [display[0] - offset[0], display[1] - offset[1], display[2] - offset[2]];
+  const count = index / 6 + Number(ratio === 1);
+  const trace: PlaybackTrace = {
+    rapidCount: rapid ? count : otherCount,
+    cutCount: rapid ? otherCount : count,
+  };
+  if (ratio > 0 && ratio < 1) {
+    trace.partial = { from: [values[index], values[index + 1], values[index + 2]], rapid, tool };
+  }
+  return { line: frame.line, tool, display, point, trace };
+}
+
 export function toolColors(data: PlotData): Map<number | null, string> {
   const tools = new Set(data.cutRanges.map(({ tool }) => tool ?? null));
   const colors = new Map<number | null, string>();

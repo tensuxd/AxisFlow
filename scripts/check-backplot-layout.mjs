@@ -1,6 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyOffsets, endpointForLine, layoutPlot, lineAtSegment, segmentsForLine, spreadByX, toolColors } from "../src/features/editor/plotLayout.ts";
+import { emptyOffsets, endpointForLine, layoutPlot, lineAtSegment, playbackFrames, playbackPose, segmentsForLine, spreadByX, toolColors } from "../src/features/editor/plotLayout.ts";
+
+test("playback uses motion order and steps through a whole source frame across a rapid and cut", () => {
+  const data = {
+    rapidSegments: [10, 5, 0, 10, 5, 2],
+    rapidRanges: [{ start: 0, count: 1, line: 6, order: 1, tool: 2, workSystem: 54, startSystem: 54 }],
+    cutSegments: [0, 0, 0, 4, 0, 0, 10, 5, 2, 10, 5, 0],
+    cutRanges: [
+      { start: 0, count: 1, line: 3, order: 0, tool: 1, workSystem: 54, startSystem: 54 },
+      { start: 1, count: 1, line: 6, order: 2, tool: 2, workSystem: 54, startSystem: 54 },
+    ],
+    endMm: [10, 5, 0], endSystem: 54,
+  };
+  const offsets = [[100, 0, 0]];
+  const frames = playbackFrames(layoutPlot(data, offsets, true), offsets);
+  assert.deepEqual(frames.map(({ line }) => line), [3, 6]);
+  assert.deepEqual(playbackPose(frames, 0)?.trace, { rapidCount: 0, cutCount: 0 });
+  assert.deepEqual(playbackPose(frames, 1)?.point, [4, 0, 0]);
+  assert.deepEqual(playbackPose(frames, 1.25), {
+    line: 6, tool: 2, point: [10, 5, 1], display: [110, 5, 1],
+    trace: { rapidCount: 0, cutCount: 1, partial: { from: [110, 5, 0], rapid: true, tool: 2 } },
+  });
+  assert.deepEqual(playbackPose(frames, 1.75)?.trace, {
+    rapidCount: 1, cutCount: 1, partial: { from: [110, 5, 2], rapid: false, tool: 2 },
+  });
+  assert.deepEqual(playbackPose(frames, 2)?.trace, { rapidCount: 1, cutCount: 2 });
+  assert.deepEqual(playbackPose(frames, 2)?.point, [10, 5, 0]);
+  const cutsOnly = playbackFrames(layoutPlot(data, offsets, false), offsets);
+  assert.deepEqual(playbackPose(cutsOnly, 1.25)?.point, [10, 5, 1.5]);
+  assert.equal(playbackPose([], 0), undefined);
+});
 
 const program = {
   rapidSegments: [10, 0, 0, 2, 0, 0, 2, 0, 0, 2, 0, 3],

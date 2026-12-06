@@ -13,6 +13,7 @@
   --warning: #e5b75c;
   --syntax-number: #8eb9f2;
   --syntax-variable: #d8a4ed;
+  --syntax-block: #ffa4c3;
   font-family: "Segoe UI", system-ui, sans-serif;
   color: var(--text);
   background: var(--canvas);
@@ -71,11 +72,20 @@ select { border: 1px solid var(--border); border-radius: 5px; color: var(--text)
 .plot-offset-row[data-used="true"] strong { color: var(--accent); }
 .plot-offset-grid input { min-width: 0; width: 100%; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--canvas); color: var(--text); }
 .plot-offset-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
-.backplot-content { flex: 1 0 180px; min-height: 180px; display: grid; }
+.backplot-content { flex: 1 0 180px; min-height: 180px; display: flex; flex-direction: column; }
+.backplot-content > .backplot-viewport { flex: 1; }
+.backplot-playback { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px; background: var(--surface); }
+.backplot-playback button { display: grid; place-items: center; min-width: 28px; min-height: 26px; }
+.backplot-playback input[type="range"] { flex: 1 1 72px; min-width: 45px; accent-color: var(--accent); }
+.playback-position { flex: 1 1 auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .backplot-viewport { overflow: hidden; min-height: 0; min-width: 0; display: grid; place-items: center; background: var(--canvas); color: var(--muted); font-size: 13px; }
 .backplot-viewport canvas { width: 100%; height: 100%; min-width: 0; min-height: 0; display: block; touch-action: none; }
 .backplot-viewport:has(canvas) { display: block; position: relative; }
 .backplot-viewport canvas { position: absolute; inset: 0; }
+.plot-origin-setting { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.plot-origin-setting input { accent-color: var(--accent); }
+.backplot-orientation { position: absolute; z-index: 1; right: 8px; top: 8px; width: 72px; height: 72px; pointer-events: none; font: 600 11px system-ui; }
+.orientation-background { fill: var(--surface); fill-opacity: 0.86; stroke: var(--border); }
 .cnc-result { flex-shrink: 0; }
 @media (max-width: 600px) {
   .with-backplot { display: grid; grid-template: minmax(180px, 1fr) minmax(200px, 1fr) / minmax(0, 1fr) auto; }
@@ -157,6 +167,7 @@ select { border: 1px solid var(--border); border-radius: 5px; color: var(--text)
 .outline p { color: var(--muted); font-size: 12px; margin: 7px 0; }
 .outline-item { width: 100%; text-align: left; padding: 4px 5px; font-size: 13px; overflow: hidden; white-space: nowrap; }
 .outline-item span:first-child { color: var(--accent); font-family: Consolas, monospace; }
+.gcode-block-number, .outline-item span.gcode-block-number:first-child { color: var(--syntax-block); }
 .outline-item small { color: var(--muted); }
 .outline-item span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .plot-key { display: flex; flex-wrap: wrap; gap: 3px 9px; }

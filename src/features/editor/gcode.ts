@@ -1,17 +1,21 @@
 import { StreamLanguage } from "@codemirror/language";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { tags } from "@lezer/highlight";
+import { Tag, tags } from "@lezer/highlight";
 import type { Text } from "@codemirror/state";
+
+const blockNumber = Tag.define();
 
 export const gcode = StreamLanguage.define({
   name: "G-code",
   startState: () => ({}),
+  tokenTable: { blockNumber },
   token(stream) {
     if (stream.eatSpace()) return null;
     if (stream.match(/^(?:;.*|\([^)]*(?:\)|$))/)) return "comment";
     if (stream.match(/^#(?:\d+|<[^>]*>)/)) return "variableName";
     if (stream.match(/^[GM]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)/i)) return "keyword";
-    if (stream.match(/^[ONTHD]\s*\d+/i)) return "labelName";
+    if (stream.match(/^N\s*\d+/i)) return "blockNumber";
+    if (stream.match(/^[OTHD]\s*\d+/i)) return "labelName";
     if (stream.match(/^[XYZIJKRFS]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)/i)) return "number";
     stream.next();
     return null;
@@ -25,6 +29,7 @@ export const gcodeColors = syntaxHighlighting(HighlightStyle.define([
   { tag: tags.comment, color: "var(--muted)", fontStyle: "italic" },
   { tag: tags.keyword, color: "var(--accent)" },
   { tag: tags.labelName, color: "var(--warning)" },
+  { tag: blockNumber, class: "gcode-block-number" },
   { tag: tags.number, color: "var(--syntax-number)" },
   { tag: tags.variableName, color: "var(--syntax-variable)" },
 ]));

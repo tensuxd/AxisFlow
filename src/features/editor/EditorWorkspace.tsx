@@ -292,12 +292,12 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
     return () => window.removeEventListener("keydown", shortcut);
   });
 
-  function jump(line: number) {
+  function jump(line: number, focus = true) {
     const editor = view.current;
     if (!editor || line > editor.state.doc.lines) return;
     const { from } = editor.state.doc.line(line);
     editor.dispatch({ selection: { anchor: from }, scrollIntoView: true });
-    editor.focus();
+    if (focus) editor.focus();
   }
 
   const cursorLine = current?.state.doc.lineAt(current.state.selection.main.head);
@@ -400,9 +400,9 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
               </div>
               <div id="program-outline-content" hidden={outlineCollapsed}>
                 <p>{copy.outlineNote}</p>
-                {outline.items.map(({ line, code, comment }, index) => (
+                {outline.items.map(({ line, kind, code, comment }, index) => (
                   <button key={index} className="outline-item" onClick={() => jump(line)} title={comment}>
-                    <span>{code}</span><small>{line}</small>{comment && <span>{comment}</span>}
+                    <span className={kind === "block" ? "gcode-block-number" : undefined}>{code}</span><small>{line}</small>{comment && <span>{comment}</span>}
                   </button>
                 ))}
                 {outline.truncated && <p>{copy.outlineLimit}</p>}

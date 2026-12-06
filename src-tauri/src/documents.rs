@@ -90,6 +90,7 @@ struct WorkspaceLayout {
     editor_share: f64,
     diagnostics_open: bool,
     show_rapid: bool,
+    show_origin_axes: bool,
     display_offsets_open: bool,
     machine_data_open: bool,
 }
@@ -102,6 +103,7 @@ impl Default for WorkspaceLayout {
             editor_share: 58.0,
             diagnostics_open: true,
             show_rapid: true,
+            show_origin_axes: true,
             display_offsets_open: false,
             machine_data_open: false,
         }
