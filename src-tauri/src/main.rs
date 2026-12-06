@@ -3,6 +3,7 @@
 mod cnc;
 mod documents;
 mod settings;
+mod window_layout;
 
 use settings::{Settings, SettingsStore};
 use tauri::{Manager, State};
@@ -45,10 +46,25 @@ fn main() {
         .manage(documents::Documents::default())
         .manage(cnc::AnalysisJob::default())
         .setup(|app| {
-            let store = SettingsStore::new(app.path().app_local_data_dir()?);
+            let directory = app.path().app_local_data_dir()?;
+            let store = SettingsStore::new(directory.clone());
             store.log(concat!("INFO startup ", env!("CARGO_PKG_VERSION")));
             app.manage(store);
+            if let Some(window) = app.get_webview_window("main") {
+                app.manage(window_layout::WindowLayout::restore(&directory, &window));
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let Some(layout) = window.try_state::<window_layout::WindowLayout>() {
+                    if layout.on_event(window, event).is_err() {
+                        window
+                            .state::<SettingsStore>()
+                            .log("ERROR window layout save failed");
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             load_settings,

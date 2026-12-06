@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Text } from "@codemirror/state";
-import { Box, Maximize, MoveHorizontal, RefreshCw, RotateCcw, Square, View, Zap } from "lucide-react";
+import { Box, ChevronDown, ChevronUp, Maximize, MoveHorizontal, RefreshCw, RotateCcw, Square, View, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ru } from "../../locales/ru";
 import { Backplot, type PlotSetup } from "./Backplot";
-import { emptyOffsets, endpointForLine, layoutPlot, spreadByX, systems, systemsInPlot, type DisplayOffsets, type PlotData, type Point } from "./plotLayout";
+import type { WorkspaceLayout } from "./model";
+import { emptyOffsets, endpointForLine, layoutPlot, rapidColor, spreadByX, systems, systemsInPlot, toolColors, type DisplayOffsets, type PlotData, type Point } from "./plotLayout";
 
 type Profile = "generic" | "haas" | "fanuc" | "sinumerikIso";
 interface Summary extends PlotData {
@@ -76,12 +77,14 @@ function macroOptions(raw: string): Record<string, number> {
   return variables;
 }
 
-export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, onOffsetsChange }: {
+export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, onOffsetsChange, layout, onLayoutChange }: {
   doc: Text;
   jump: (line: number) => void;
   currentLine?: number;
   offsets: DisplayOffsets;
   onOffsetsChange: (offsets: DisplayOffsets) => void;
+  layout: WorkspaceLayout;
+  onLayoutChange: (patch: Partial<WorkspaceLayout>) => void;
 }) {
   const [mode, setMode] = useState<"quick" | "advanced">("quick");
   const [profile, setProfile] = useState<Profile>("generic");
@@ -100,7 +103,7 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
   const [view, setView] = useState<"iso" | "top">("iso");
   const [reset, setReset] = useState(0);
   const [retry, setRetry] = useState(0);
-  const [showRapid, setShowRapid] = useState(true);
+  const { showRapid, diagnosticsOpen, displayOffsetsOpen, machineDataOpen } = layout;
   const [offsetRevision, setOffsetRevision] = useState(0);
   const [offsetError, setOffsetError] = useState("");
   const request = useRef(0);
@@ -108,10 +111,24 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
   const summary = current?.summary;
   const issue = summary?.diagnostic;
   const plot = useMemo(() => summary && layoutPlot(summary, displayOffsets, showRapid), [summary, displayOffsets, showRapid]);
+  const colors = useMemo(() => summary ? toolColors(summary) : new Map<number | null, string>(), [summary]);
   const usedSystems = useMemo(() => summary ? systemsInPlot(summary) : [], [summary]);
   const lineIsVisible = plot && [plot.cutRanges, plot.rapidRanges].some((ranges) => ranges.some((range) => range.line === currentLine));
   const lineWasCalculated = summary && [summary.cutRanges, summary.rapidRanges].some((ranges) => ranges.some((range) => range.line === currentLine));
   const frameEndpoint = summary && lineIsVisible ? endpointForLine(summary, currentLine) : [];
+  const notices = [
+    plot?.hiddenTransitions ? copy.hiddenTransitions : "",
+    mode === "advanced" && programmed && summary ? copy.programmedResult : "",
+    mode === "advanced" && auxiliary.trim() && summary ? copy.customResult : "",
+    summary?.assumptions.workSystemOverlap ? copy.overlap : "",
+    summary?.assumptions.cutterCompensation ? copy.cutterWarning : "",
+    summary?.drawingIncomplete ? copy.drawingIncomplete : "",
+  ].filter(Boolean);
+  const assumed = summary ? [
+    ...summary.assumptions.workSystems.map((number) => `G${number}`),
+    ...summary.assumptions.lengthRegisters.map((number) => `H${number}`),
+  ] : [];
+  if (assumed.length) notices.push(`${copy.assumedOffsets} ${assumed.join(", ")}`);
 
   function changeDisplayOffset(system: number, axis: number, input: HTMLInputElement) {
     const raw = input.value.trim();
@@ -203,7 +220,7 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
   }
 
   return (
-    <section className="cnc-analysis" aria-label={copy.panel}>
+    <section id="backplot-pane" className="cnc-analysis" aria-label={copy.panel}>
       <div className="editor-actions backplot-toolbar">
         <select aria-label={copy.mode} value={mode} onChange={(event) => {
           invalidate();
@@ -216,10 +233,10 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
         <button type="button" aria-pressed={view === "iso"} onClick={() => setView("iso")}><Box size={16} aria-hidden="true" />{copy.iso}</button>
         <button type="button" aria-pressed={view === "top"} onClick={() => setView("top")}><View size={16} aria-hidden="true" />{copy.top}</button>
         <button type="button" onClick={() => setReset((value) => value + 1)}><Maximize size={16} aria-hidden="true" />{copy.fit}</button>
-        <button type="button" aria-pressed={showRapid} onClick={() => setShowRapid(!showRapid)}><Zap size={16} aria-hidden="true" />G0</button>
+        <button type="button" aria-pressed={showRapid} onClick={() => onLayoutChange({ showRapid: !showRapid })}><Zap size={16} aria-hidden="true" />G0</button>
         {busy && mode === "advanced" && <button type="button" onClick={() => void cancel()}><Square size={16} aria-hidden="true" />{copy.cancel}</button>}
       </div>
-      <details className="plot-offsets">
+      <details className="plot-offsets" open={displayOffsetsOpen} onToggle={(event) => onLayoutChange({ displayOffsetsOpen: event.currentTarget.open })}>
         <summary>{copy.displayOffsets}</summary>
         <p>{copy.displayOffsetsHint}</p>
         <div className="plot-offset-grid">
@@ -243,7 +260,7 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
           <button type="button" onClick={() => replaceDisplayOffsets(emptyOffsets)}><RotateCcw size={16} aria-hidden="true" />{copy.resetDisplayOffsets}</button>
         </div>
       </details>
-      {mode === "advanced" && <details className="cnc-options">
+      {mode === "advanced" && <details className="cnc-options" open={machineDataOpen} onToggle={(event) => onLayoutChange({ machineDataOpen: event.currentTarget.open })}>
         <summary>{copy.machineData}</summary>
         <div className="editor-actions">
           <label>{copy.controller}<select value={profile} disabled={busy} onChange={(event) => {
@@ -265,36 +282,53 @@ export function CncAnalysis({ doc, jump, currentLine, offsets: displayOffsets, o
           <label>{copy.variables}<input value={variables} disabled={busy} placeholder="#100=25 #101=5" onChange={(event) => { setVariables(event.target.value); invalidate(); }} /></label>
         </div>
       </details>}
-      {error && <p className="editor-error" role="alert">{copy.failed} · {error}</p>}
       <div className="backplot-content">
-        {current && plot ? <Backplot data={plot} setup={current.setup} view={view} reset={reset} currentLine={currentLine} onLine={jump} />
+        {current && plot ? <Backplot data={plot} setup={current.setup} view={view} reset={reset} currentLine={currentLine} onLine={jump} colors={colors} />
           : <div className="backplot-viewport"><span>{busy ? copy.running : doc.length ? copy.run : copy.noMotion}</span></div>}
       </div>
-      {summary && (
-        <div className="cnc-result" role="status">
-          <strong>{copy.status[summary.status]}</strong>
-          {currentLine !== undefined && <span className="backplot-frame">
-            {ru.editorUi.line} {currentLine} · {lineIsVisible ? copy.framePosition
-              : lineWasCalculated ? copy.frameFiltered
-              : summary.status === "stopped" && issue && currentLine >= issue.line ? copy.frameNotCalculated : copy.frameNoMotion}
-            {frameEndpoint.length === 3 && ` · ${frameEndpoint.map((value, axis) => "XYZ"[axis] + " " + coordinate.format(value)).join("  ")} ${copy.mm}`}
-          </span>}
-          <span className="plot-key">{copy.legend}</span>
-          {plot && plot.hiddenTransitions > 0 && <span className="cnc-assumed-offsets">{copy.hiddenTransitions}</span>}
-          {mode === "advanced" && programmed && <span>{copy.programmedResult}</span>}
-          {mode === "advanced" && auxiliary.trim() && <span>{copy.customResult}</span>}
-          <span>G0 · {summary.rapid} / G1 · {summary.linear} / G2–G3 · {summary.arcs}</span>
-          {summary.endMm && <span>{copy.end} · {summary.endMm.map((value, axis) => "XYZ"[axis] + " " + coordinate.format(value)).join("  ")} {copy.mm}</span>}
-          {summary.assumptions.workSystemOverlap && <span className="cnc-assumed-offsets">{copy.overlap}</span>}
-          {summary.assumptions.cutterCompensation && <span className="cnc-assumed-offsets">{copy.cutterWarning}</span>}
-          {summary.drawingIncomplete && <span className="cnc-assumed-offsets">{copy.drawingIncomplete}</span>}
-          {(summary.assumptions.workSystems.length > 0 || summary.assumptions.lengthRegisters.length > 0) && (
-            <span className="cnc-assumed-offsets">{copy.assumedOffsets} {[...summary.assumptions.workSystems.map((number) => `G${number}`), ...summary.assumptions.lengthRegisters.map((number) => `H${number}`)].join(", ")}</span>
-          )}
-          {issue && <button className="cnc-issue" type="button" onClick={() => jump(issue.line)}>
-            {ru.editorUi.line} {issue.line} · {copy.diagnostics[issue.code] ?? copy.failed}
-            {issue.detail && " · " + issue.detail}
-          </button>}
+      {(summary || error) && (
+        <div className="backplot-readout">
+          <button className="backplot-readout-toggle" type="button" aria-expanded={diagnosticsOpen}
+            aria-controls="backplot-readout" aria-label={diagnosticsOpen ? copy.hideDiagnostics : copy.showDiagnostics}
+            onClick={() => onLayoutChange({ diagnosticsOpen: !diagnosticsOpen })}>
+            {diagnosticsOpen ? <ChevronUp size={23} strokeWidth={3} aria-hidden="true" />
+              : <ChevronDown size={23} strokeWidth={3} aria-hidden="true" />}
+          </button>
+          <div id="backplot-readout" hidden={!diagnosticsOpen}>
+            {summary && (
+              <div className="cnc-result" role="status">
+                <strong>{copy.status[summary.status]}</strong>
+                {currentLine !== undefined && <span className="backplot-frame">
+                  {ru.editorUi.line} {currentLine} · {lineIsVisible ? copy.framePosition
+                    : lineWasCalculated ? copy.frameFiltered
+                    : summary.status === "stopped" && issue && currentLine >= issue.line ? copy.frameNotCalculated : copy.frameNoMotion}
+                  {frameEndpoint.length === 3 && ` · ${frameEndpoint.map((value, axis) => "XYZ"[axis] + " " + coordinate.format(value)).join("  ")} ${copy.mm}`}
+                </span>}
+                <div className="plot-key">
+                  {showRapid && summary.rapid > 0 && <span><i aria-hidden="true" style={{ backgroundColor: rapidColor }} />{copy.legend}</span>}
+                  {Array.from(colors, ([tool, color]) => (
+                    <span key={tool ?? "unknown"}><i aria-hidden="true" style={{ backgroundColor: color }} />
+                      {tool === null ? copy.unknownTool : `T${tool}`}
+                    </span>
+                  ))}
+                </div>
+                <span>G0 · {summary.rapid} / G1 · {summary.linear} / G2–G3 · {summary.arcs}</span>
+                {summary.endMm && <span>{copy.end} · {summary.endMm.map((value, axis) => "XYZ"[axis] + " " + coordinate.format(value)).join("  ")} {copy.mm}</span>}
+              </div>
+            )}
+            {(notices.length > 0 || issue || error) && (
+              <div className="cnc-diagnostics">
+                <div id="backplot-diagnostics">
+                  {notices.map((notice) => <p className="cnc-assumed-offsets" key={notice}>{notice}</p>)}
+                  {issue && <button className="cnc-issue" type="button" onClick={() => jump(issue.line)}>
+                    {ru.editorUi.line} {issue.line} · {copy.diagnostics[issue.code] ?? copy.failed}
+                    {issue.detail && " · " + issue.detail}
+                  </button>}
+                  {error && <p className="editor-error" role="alert">{copy.failed} · {error}</p>}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </section>

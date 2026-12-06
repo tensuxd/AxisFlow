@@ -78,8 +78,35 @@ pub struct Draft {
 pub struct Session {
     active_id: Option<String>,
     drafts: Vec<Draft>,
+    #[serde(default)]
+    workspace_layout: WorkspaceLayout,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct WorkspaceLayout {
+    outline_collapsed: bool,
+    backplot_open: bool,
+    editor_share: f64,
+    diagnostics_open: bool,
+    show_rapid: bool,
+    display_offsets_open: bool,
+    machine_data_open: bool,
+}
+
+impl Default for WorkspaceLayout {
+    fn default() -> Self {
+        Self {
+            outline_collapsed: false,
+            backplot_open: true,
+            editor_share: 58.0,
+            diagnostics_open: true,
+            show_rapid: true,
+            display_offsets_open: false,
+            machine_data_open: false,
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 struct SessionFile {
     version: u8,

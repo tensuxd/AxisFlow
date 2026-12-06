@@ -119,15 +119,27 @@ if (!editorSmoke) {
   const fixtureFolder = await mkdtemp(join(temporaryRoot, "axisflow-fixture-"));
   const fixture = join(fixtureFolder, basename(fixtureFolder) + ".nc");
   const copyPath = join(fixtureFolder, "copy.nc");
-  const original = "\ufeffO1000 (Smoke)\r\nN10 G0 X0\r\nT2 M6\r\nG43 H1 Z100.\r\n";
+  const original = "\ufeffO1000 (Smoke)\r\nN10 G0 X0\r\nT2 M6\r\nG43 H1 Z100.\r\nG1 X8 F100\r\nT3 M6\r\nG1 X12\r\n";
   await writeFile(fixture, original);
   let draftTitle;
+  let savedWindowSize;
+  let savedEditorShare;
 
   try {
     await withDesktop(async (desktop) => {
       const { evaluate, command, eventually, app, exited } = desktop;
       const info = await diagnostics(desktop);
       assert.match(info, /[\\/]com\.axisflow\.editor-smoke[\\/]axisflow\.log$/, "Use the dedicated editor-smoke configuration");
+      await evaluate("document.querySelectorAll('nav button')[1].click()");
+      await eventually(() => evaluate("Boolean(document.querySelector('.settings-panel input[type=checkbox]'))"));
+      assert.equal(await evaluate("Boolean(document.querySelector('.sidebar'))"), false);
+      if (await evaluate("document.querySelector('.shell').dataset.compact === 'true'")) {
+        await evaluate("document.querySelector('.settings-panel input[type=checkbox]').click()");
+        await eventually(() => evaluate("document.querySelector('.shell').dataset.compact === 'false'"));
+      }
+      const toolbarHeight = await evaluate("document.querySelector('.topbar').getBoundingClientRect().height");
+      await evaluate("document.querySelector('.settings-panel input[type=checkbox]').click()");
+      await eventually(() => evaluate(`document.querySelector('.shell').dataset.compact === 'true' && document.querySelector('.topbar').getBoundingClientRect().height < ${toolbarHeight - 4}`));
       await evaluate("document.querySelectorAll('nav button')[0].click()");
       await eventually(() => evaluate("!document.querySelector('.editor-actions button').disabled"));
       while (await evaluate("document.querySelectorAll('.document-tab').length")) {
@@ -152,6 +164,24 @@ if (!editorSmoke) {
       await eventually(() => evaluate("document.querySelector('.outline')?.textContent.includes('O1000')"));
       await eventually(() => evaluate("document.querySelector('.cnc-result')?.textContent.includes('Z 100')"));
       await eventually(() => evaluate("document.querySelector('.backplot-viewport canvas')?.width > 1"));
+      const legend = await evaluate("Array.from(document.querySelectorAll('.plot-key span'), (item) => [item.textContent.trim(), item.querySelector('i').style.backgroundColor])");
+      assert.notEqual(legend.find(([label]) => label === "T2")[1], legend.find(([label]) => label === "T3")[1]);
+      const [splitX, splitY, plotWidth] = await evaluate(`(() => {
+        const divider = document.querySelector('.pane-resizer').getBoundingClientRect();
+        return [divider.left + divider.width / 2, divider.top + divider.height / 2,
+          document.querySelector('#backplot-pane').getBoundingClientRect().width];
+      })()`);
+      await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x: splitX, y: splitY });
+      await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", buttons: 1, x: splitX - 80, y: splitY });
+      await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: splitX - 80, y: splitY });
+      await eventually(() => evaluate(`document.querySelector('#backplot-pane').getBoundingClientRect().width > ${plotWidth + 40}`));
+      await evaluate("document.querySelector('.backplot-readout-toggle').click()");
+      assert.equal(await evaluate("document.querySelector('#backplot-readout').hidden"), true);
+      assert.equal(await evaluate("document.querySelector('.cnc-result').getClientRects().length"), 0);
+      assert.equal(await evaluate("document.querySelector('.backplot-readout-toggle').textContent.trim()"), "");
+      await evaluate("document.querySelector('.backplot-readout-toggle').click()");
+      assert.equal(await evaluate("document.querySelector('#backplot-readout').hidden"), false);
+      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /Z 100/);
       assert.ok(await evaluate("Array.from(document.querySelectorAll('.editor-workspace > .editor-actions > button, .backplot-toolbar > button, .plot-offset-actions > button')).every((button) => button.querySelector('svg[aria-hidden=true]'))"));
       await evaluate("const mode = document.querySelector('.backplot-toolbar select'); mode.value = 'advanced'; mode.dispatchEvent(new Event('change', { bubbles: true }))");
       await evaluate("document.querySelector('.cnc-options').open = true; document.querySelector('[name=automaticPreview]').click()");
@@ -165,7 +195,8 @@ if (!editorSmoke) {
       await evaluate("document.querySelector('[name=programmedCoordinates]').click()");
       await evaluate("document.querySelector('.cnc-options').open = false; document.querySelector('.cnc-analysis .editor-actions button').click()");
       await eventually(() => evaluate("document.querySelector('.cnc-result')?.textContent.includes('Z 100')"));
-      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /без компенсации длины.*G0 · 2/);
+      assert.match(await evaluate("document.querySelector('#backplot-diagnostics').textContent"), /без компенсации длины/);
+      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /G0 · 2/);
       await evaluate("document.querySelector('.plot-offsets').open = true; const field = document.querySelector('[aria-label=\"G55 X\"]'); field.value = '100'; field.focus(); field.blur(); document.querySelector('.plot-offsets').open = false");
       assert.equal(await evaluate("document.querySelector('[aria-label=\"G55 X\"]').value"), "100");
       const outlineWidth = await evaluate("document.querySelector('.outline').getBoundingClientRect().width");
@@ -194,10 +225,11 @@ if (!editorSmoke) {
       await eventually(() => evaluate("document.querySelectorAll('.document-tab').length === 2"));
       await command("Input.insertText", { text: "G54 G0 X2\nG55 G0 X3\nG55 G41 G1 X7 D1" });
       await eventually(() => evaluate("Number(document.querySelector('.backplot-viewport')?.dataset.segments) === 3"));
-      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /накладываться.*G41\/G42/);
+      assert.match(await evaluate("document.querySelector('#backplot-diagnostics').textContent"), /накладываться.*G41\/G42/);
       await evaluate("document.querySelector('.plot-offsets').open = true; document.querySelector('.plot-offset-actions button').click(); document.querySelector('.plot-offsets').open = false");
       await eventually(() => evaluate("Number(document.querySelector('.backplot-viewport')?.dataset.segments) === 2"));
-      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /Быстрые переходы.*X 7/);
+      assert.match(await evaluate("document.querySelector('#backplot-diagnostics').textContent"), /Быстрые переходы/);
+      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /X 7/);
       await evaluate("document.querySelector('.cm-content').focus()");
       const home = { key: "Home", code: "Home", modifiers: 2, windowsVirtualKeyCode: 36 };
       await command("Input.dispatchKeyEvent", { type: "rawKeyDown", ...home });
@@ -226,7 +258,12 @@ if (!editorSmoke) {
       await command("Input.dispatchKeyEvent", { type: "keyUp", ...end });
       await command("Input.insertText", { text: "\nG68" });
       await eventually(() => evaluate("document.querySelector('.cnc-issue')?.textContent.includes('G68')"));
-      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /Траектория неполна.*Строка 4/);
+      assert.match(await evaluate("document.querySelector('.cnc-result').textContent"), /Траектория неполна/);
+      await evaluate("document.querySelector('.backplot-readout-toggle').click()");
+      assert.equal(await evaluate("document.querySelector('.cnc-result').getClientRects().length"), 0);
+      assert.equal(await evaluate("document.querySelector('.cnc-issue').getClientRects().length"), 0);
+      await evaluate("document.querySelector('.backplot-readout-toggle').click()");
+      assert.match(await evaluate("document.querySelector('.cnc-issue').textContent"), /Строка 4/);
       assert.equal(await evaluate("Number(document.querySelector('.backplot-viewport').dataset.segments)"), 2);
       await evaluate("document.querySelector('.document-tab[data-active=true] button:last-child').click()");
       await evaluate("document.querySelector('.editor-prompt button').click()");
@@ -254,6 +291,26 @@ if (!editorSmoke) {
       await eventually(() => evaluate("Boolean(document.querySelector('.editor-error[role=alert]'))"));
       assert.equal(await readFile(copyPath, "utf8"), external);
       draftTitle = basename(copyPath);
+      await eventually(() => evaluate("Boolean(document.querySelector('.backplot-readout-toggle'))"));
+      await evaluate("document.querySelector('.outline-toggle').click(); document.querySelector('.backplot-readout-toggle').click()");
+      assert.equal(await evaluate("document.querySelector('.outline[data-collapsed=true] h2').textContent"), "Структура программы");
+      await evaluate("Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').click()");
+      savedEditorShare = await evaluate("document.querySelector('.pane-resizer').getAttribute('aria-valuenow')");
+      await clickAction(6);
+      const beforeSize = await evaluate("[innerWidth, innerHeight]");
+      const requestedWidth = beforeSize[0] > 1100 ? 1080 : 1230;
+      const setWindowSize = `
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class SmokeWindow {
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+}
+'@
+if (-not [SmokeWindow]::SetWindowPos((Get-Process -Id ${app.pid}).MainWindowHandle, [IntPtr]::Zero, 0, 0, ${requestedWidth}, 745, 22)) { exit 1 }
+`;
+      await powershell("powershell.exe", ["-NoProfile", "-EncodedCommand", Buffer.from(setWindowSize, "utf16le").toString("base64")], { windowsHide: true });
+      savedWindowSize = await eventually(() => evaluate(`Math.abs(innerWidth - ${beforeSize[0]}) > 10 || Math.abs(innerHeight - ${beforeSize[1]}) > 10 ? [innerWidth, innerHeight] : null`));
 
       await powershell("powershell.exe", ["-NoProfile", "-Command", `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`], { windowsHide: true });
       const [code] = await Promise.race([exited, delay(5000).then(() => Promise.reject(new Error("Closing the editor timed out")))]);
@@ -263,7 +320,16 @@ if (!editorSmoke) {
     await withDesktop(async ({ evaluate, eventually }) => {
       await eventually(() => evaluate("document.querySelector('.cm-content')?.textContent.includes('(Draft)')"));
       assert.ok((await evaluate("document.querySelector('.document-tab[data-active=true]').textContent")).includes(draftTitle));
+      assert.deepEqual(await evaluate("[innerWidth, innerHeight]"), savedWindowSize);
+      assert.equal(await evaluate("document.querySelector('.shell').dataset.compact"), "true");
+      assert.equal(await evaluate("document.querySelector('.outline').dataset.collapsed"), "true");
+      assert.equal(await evaluate("Boolean(document.querySelector('#backplot-pane'))"), false);
+      await evaluate("document.querySelector('.editor-workspace > .editor-actions > button[aria-expanded]').click()");
+      await eventually(() => evaluate("document.querySelector('.backplot-readout-toggle')?.getAttribute('aria-expanded') === 'false'"));
+      assert.equal(await evaluate("document.querySelector('.pane-resizer').getAttribute('aria-valuenow')"), savedEditorShare);
+      assert.equal(await evaluate("Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').getAttribute('aria-pressed')"), "false");
       assert.equal(await evaluate("document.querySelector('[aria-label=\"G55 X\"]').value"), "100");
+      await evaluate("document.querySelector('.outline-toggle').click(); document.querySelector('.backplot-readout-toggle').click(); Array.from(document.querySelectorAll('.backplot-toolbar button')).find((button) => button.textContent === 'G0').click()");
       await evaluate("document.querySelector('.document-tab[data-active=true] button:last-child').click()");
       await eventually(() => evaluate("Boolean(document.querySelector('.editor-prompt'))"));
       await evaluate("document.querySelector('.editor-prompt button').click()");

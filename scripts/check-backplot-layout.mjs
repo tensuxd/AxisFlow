@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyOffsets, endpointForLine, layoutPlot, lineAtSegment, segmentsForLine, spreadByX } from "../src/features/editor/plotLayout.ts";
+import { emptyOffsets, endpointForLine, layoutPlot, lineAtSegment, segmentsForLine, spreadByX, toolColors } from "../src/features/editor/plotLayout.ts";
 
 const program = {
   rapidSegments: [10, 0, 0, 2, 0, 0, 2, 0, 0, 2, 0, 3],
@@ -58,4 +58,12 @@ test("frame endpoint follows retract after drilling even with split motion batch
   };
   assert.deepEqual(endpointForLine(data, 7), [2, 0, 0]);
   assert.deepEqual(endpointForLine(data, 8), []);
+});
+
+test("tool colors are distinct and independent of movement order", () => {
+  const cutRanges = program.cutRanges.map((range, index) => ({ ...range, tool: [10, 2, 10][index] }));
+  const colors = toolColors({ ...program, cutRanges });
+  assert.deepEqual(Array.from(colors.keys()), [2, 10]);
+  assert.notEqual(colors.get(2), colors.get(10));
+  assert.deepEqual(colors, toolColors({ ...program, cutRanges: [...cutRanges].reverse() }));
 });

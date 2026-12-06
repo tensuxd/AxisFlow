@@ -4,12 +4,12 @@ import { EditorView } from "@codemirror/view";
 import { gotoLine, openSearchPanel } from "@codemirror/search";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Box, ChevronLeft, ChevronRight, Crosshair, FileDown, FilePlus, FolderOpen, ListTree, Save, Search, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ru } from "../../locales/ru";
 import { gcode, gcodeColors, programOutline } from "./gcode";
 import { CncAnalysis } from "./CncAnalysis";
 import { emptyOffsets, type DisplayOffsets } from "./plotLayout";
-import { files, type DocumentData, type Draft, type Encoding, type Endings, type Format, type OpenEncoding } from "./model";
+import { defaultLayout, files, type DocumentData, type Draft, type Encoding, type Endings, type Format, type OpenEncoding, type WorkspaceLayout } from "./model";
 
 const copy = ru.editorUi;
 const encodings: Encoding[] = ["utf8", "utf8Bom", "windows1251", "windows1252"];
@@ -65,8 +65,10 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   const [ready, setReady] = useState(false);
   const [restored, setRestored] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [outlineCollapsed, setOutlineCollapsed] = useState(false);
-  const [analysisOpen, setAnalysisOpen] = useState(true);
+  const [layout, setLayout] = useState(defaultLayout);
+  const layoutRef = useRef(defaultLayout);
+  const { outlineCollapsed, backplotOpen: analysisOpen, editorShare } = layout;
+  const paneDrag = useRef<{ startX: number; share: number; width: number }>(undefined);
   const [saveOptions, setSaveOptions] = useState<Format>();
   const [closeId, setCloseId] = useState<string>();
   const [error, setError] = useState("");
@@ -75,6 +77,18 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   const [status, setStatus] = useState("");
   const [outline, setOutline] = useState<ReturnType<typeof programOutline>>({ items: [], truncated: false });
   const current = activeId ? tabs.current.get(activeId) : undefined;
+
+  function resizePanes(share: number) {
+    updateLayout({ editorShare: Math.max(18, Math.min(82, share)) });
+  }
+
+  function updateLayout(patch: Partial<WorkspaceLayout>) {
+    if (Object.entries(patch).every(([key, value]) => layoutRef.current[key as keyof WorkspaceLayout] === value)) return;
+    const next = { ...layoutRef.current, ...patch };
+    layoutRef.current = next;
+    setLayout(next);
+    scheduleSessionSave();
+  }
 
   function report(error: unknown) {
     const code = String(error);
@@ -87,7 +101,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
       if (!unsynced.current) return;
       if (!writableSession.current) throw new Error(copy.sessionReadError);
       unsynced.current = false;
-      const session = { activeId: active.current, drafts: Array.from(tabs.current.values(), snapshot) };
+      const session = { activeId: active.current, drafts: Array.from(tabs.current.values(), snapshot), workspaceLayout: layoutRef.current };
       try {
         await files.persist(session);
         setSessionError("");
@@ -101,8 +115,12 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   }
 
   function markChanged() {
-    unsynced.current = true;
     redraw((value) => value + 1);
+    scheduleSessionSave();
+  }
+
+  function scheduleSessionSave() {
+    unsynced.current = true;
     clearTimeout(timer.current);
     if (!restored) return;
     timer.current = setTimeout(() => void flushSession().catch(() => undefined), 350);
@@ -117,6 +135,10 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
   useEffect(() => {
     void files.restore().then((session) => {
       if (session) {
+        const savedLayout = { ...defaultLayout, ...session.workspaceLayout };
+        savedLayout.editorShare = Math.max(18, Math.min(82, savedLayout.editorShare));
+        layoutRef.current = savedLayout;
+        setLayout(savedLayout);
         for (const draft of session.drafts) tabs.current.set(draft.id, makeTab(draft, draft.dirty, draft.cursor, draft.plotOffsetsMm));
         const id = session.activeId && tabs.current.has(session.activeId)
           ? session.activeId : tabs.current.keys().next().value ?? null;
@@ -288,7 +310,7 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
         <button disabled={!current || busy || Boolean(saveOptions || closeId)} onClick={() => current && setSaveOptions({ ...current.format, endings: current.format.endings === "mixed" ? "crLf" : current.format.endings })}><FileDown size={16} aria-hidden="true" />{copy.saveAs}</button>
         <button disabled={!current} onClick={() => view.current && openSearchPanel(view.current)}><Search size={16} aria-hidden="true" />{copy.search}</button>
         <button disabled={!current} onClick={() => view.current && gotoLine(view.current)}><Crosshair size={16} aria-hidden="true" />{copy.goTo}</button>
-        <button type="button" disabled={!current} aria-expanded={analysisOpen && Boolean(current)} onClick={() => setAnalysisOpen(!analysisOpen)}><Box size={16} aria-hidden="true" />{ru.cnc.panel}</button>
+        <button type="button" disabled={!current} aria-expanded={analysisOpen && Boolean(current)} onClick={() => updateLayout({ backplotOpen: !analysisOpen })}><Box size={16} aria-hidden="true" />{ru.cnc.panel}</button>
       </div>
       {error && <p className="editor-error" role="alert">{error}</p>}
       {sessionError && <p className="editor-error" role="alert">{sessionError}</p>}
@@ -330,9 +352,36 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
         </div>
       )}
       {current ? (
-        <div className={analysisOpen ? "editor-split with-backplot" : "editor-split"}>
-          <div className="code-host" ref={host} />
+        <div className={analysisOpen ? "editor-split with-backplot" : "editor-split"}
+          style={analysisOpen ? { "--editor-share": editorShare, "--backplot-share": 100 - editorShare } as CSSProperties : undefined}>
+          <div className="code-host" id="source-editor-pane" ref={host} />
+          {analysisOpen && (
+            <div className="pane-resizer" role="separator" tabIndex={0} aria-orientation="vertical"
+              aria-label={copy.resizePanes} aria-controls="source-editor-pane backplot-pane"
+              aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(editorShare)}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return;
+                const editorWidth = host.current?.getBoundingClientRect().width ?? 0;
+                const width = editorWidth + (event.currentTarget.nextElementSibling?.getBoundingClientRect().width ?? 0);
+                if (!width) return;
+                paneDrag.current = { startX: event.clientX, share: editorWidth * 100 / width, width };
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={(event) => {
+                const drag = paneDrag.current;
+                if (drag && event.currentTarget.hasPointerCapture(event.pointerId)) {
+                  resizePanes(drag.share + (event.clientX - drag.startX) * 100 / drag.width);
+                }
+              }}
+              onLostPointerCapture={() => { paneDrag.current = undefined; }}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                resizePanes(editorShare + (event.key === "ArrowLeft" ? -4 : 4));
+              }} />
+          )}
           {analysisOpen && <CncAnalysis key={current.id} doc={current.state.doc} jump={jump} currentLine={cursorLine?.number}
+            layout={layout} onLayoutChange={updateLayout}
             offsets={current.plotOffsetsMm} onOffsetsChange={(offsets) => {
               current.plotOffsetsMm = offsets;
               markChanged();
@@ -340,12 +389,12 @@ export function EditorWorkspace({ visible, showOutline, openEncoding }: { visibl
           {showOutline && (
             <aside className="outline" data-collapsed={outlineCollapsed} aria-label={copy.outline}>
               <div className="outline-header">
-                {!outlineCollapsed && <h2><ListTree size={16} aria-hidden="true" />{copy.outline}</h2>}
+                <h2>{!outlineCollapsed && <ListTree size={16} aria-hidden="true" />}{copy.outline}</h2>
                 <button className="outline-toggle" type="button" aria-expanded={!outlineCollapsed}
                   aria-controls="program-outline-content"
                   aria-label={outlineCollapsed ? copy.expandOutline : copy.collapseOutline}
                   title={outlineCollapsed ? copy.expandOutline : copy.collapseOutline}
-                  onClick={() => setOutlineCollapsed(!outlineCollapsed)}>
+                  onClick={() => updateLayout({ outlineCollapsed: !outlineCollapsed })}>
                   {outlineCollapsed ? <ChevronLeft size={18} aria-hidden="true" /> : <ChevronRight size={18} aria-hidden="true" />}
                 </button>
               </div>

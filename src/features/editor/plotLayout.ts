@@ -6,6 +6,7 @@ export interface PlotRange {
   start: number;
   count: number;
   line: number;
+  tool: number | null;
   order: number;
   workSystem: number | null;
   startSystem: number | null;
@@ -22,6 +23,20 @@ export interface PlotData {
 
 const origin: Point = [0, 0, 0];
 export const emptyOffsets: DisplayOffsets = systems.map(() => null);
+export const rapidColor = "#e8ae5c";
+export const unknownToolColor = "#aebbc9";
+const toolPalette = ["#64e5ce", "#9aafff", "#ff8fb8", "#b6dd75", "#c5a2ff", "#74caec", "#ffa087", "#e6a9dc"];
+
+export function toolColors(data: PlotData): Map<number | null, string> {
+  const tools = new Set(data.cutRanges.map(({ tool }) => tool ?? null));
+  const colors = new Map<number | null, string>();
+  const sorted = Array.from(tools).filter((tool): tool is number => tool !== null).sort((a, b) => a - b);
+  sorted.forEach((tool, index) => {
+    colors.set(tool, toolPalette[index] ?? `hsl(${Math.round(index * 137.508) % 360}, 70%, 73%)`);
+  });
+  if (tools.has(null)) colors.set(null, unknownToolColor);
+  return colors;
+}
 
 function offsetFor(offsets: DisplayOffsets, system: number | null): Point {
   return system === null ? origin : offsets[system - 54] ?? origin;

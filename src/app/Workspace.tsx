@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import { Activity, Box, PanelsTopLeft, Settings2, Workflow } from "lucide-react";
+import { Activity, PanelsTopLeft, Settings2, Workflow } from "lucide-react";
 import { desktop, type Diagnostics, type Settings } from "../services/desktop";
 import { ru } from "../locales/ru";
 import { EditorWorkspace } from "../features/editor/EditorWorkspace";
@@ -88,17 +88,11 @@ export function Workspace() {
         </nav>
       </header>
       <div className="body" style={{ "--editor-font-size": `${settings?.editorFontSize ?? 14}px` } as CSSProperties}>
-        {section !== "workspace" && settings?.sidebar !== false && (
-          <aside className="sidebar" aria-label={ru.planned}>
-            <h2>{ru.planned}</h2>
-            <div><Box size={16} aria-hidden="true" /> {ru.backplot}</div>
-          </aside>
-        )}
         <main className={section === "workspace" ? "editor-main" : undefined}>
           <h1 className={section === "workspace" ? "sr-only" : undefined}>{sections.find(({ id }) => id === section)?.name}</h1>
           <EditorWorkspace visible={section === "workspace"} showOutline={settings?.sidebar ?? true} openEncoding={settings?.openEncoding ?? null} />
           {section === "settings" && (
-            <section className="panel">
+            <section className="panel settings-panel">
               <p>{ru.theme} · Graphite</p>
               {settings && (
                 <fieldset className="options" aria-label={ru.settings} disabled={saving}>

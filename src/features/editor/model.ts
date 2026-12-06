@@ -8,7 +8,20 @@ export type Endings = "lf" | "crLf" | "cr" | "mixed";
 export interface Format { encoding: Encoding; endings: Endings }
 export interface DocumentData { id: string; title: string; text: string; format: Format }
 export interface Draft extends DocumentData { dirty: boolean; cursor: number; plotOffsetsMm?: DisplayOffsets }
-export interface Session { activeId: string | null; drafts: Draft[] }
+export interface WorkspaceLayout {
+  outlineCollapsed: boolean;
+  backplotOpen: boolean;
+  editorShare: number;
+  diagnosticsOpen: boolean;
+  showRapid: boolean;
+  displayOffsetsOpen: boolean;
+  machineDataOpen: boolean;
+}
+export const defaultLayout: WorkspaceLayout = {
+  outlineCollapsed: false, backplotOpen: true, editorShare: 58, diagnosticsOpen: true,
+  showRapid: true, displayOffsetsOpen: false, machineDataOpen: false,
+};
+export interface Session { activeId: string | null; drafts: Draft[]; workspaceLayout?: WorkspaceLayout }
 
 export const files = {
   open: (id: string, encoding: Encoding | null) => invoke<DocumentData | null>("open_document", { id, encoding }),
